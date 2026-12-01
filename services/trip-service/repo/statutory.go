@@ -7,10 +7,10 @@ import (
 	"math/big"
 	"time"
 
-	"github.com/luxipha/heyGo_backend/shared/messaging"
-	"github.com/luxipha/heyGo_backend/shared/statutory"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/luxipha/heyGo_backend/shared/messaging"
+	"github.com/luxipha/heyGo_backend/shared/statutory"
 )
 
 type applicableChargeRule struct {
@@ -143,8 +143,7 @@ func assessTripStatutoryCharges(ctx context.Context, tx pgx.Tx, tripID, driverID
 			}
 		}
 	}
-	_, err = tx.Exec(ctx, `UPDATE drivers SET status=CASE WHEN online_requested AND driver_balance_eligible(id,online_market_code) AND COALESCE((SELECT eligible_to_drive FROM driver_eligibility WHERE driver_id=drivers.id),FALSE) THEN 'available' ELSE 'offline' END,
-		available=online_requested AND driver_balance_eligible(id,online_market_code) AND COALESCE((SELECT eligible_to_drive FROM driver_eligibility WHERE driver_id=drivers.id),FALSE),updated_at=NOW() WHERE id=$1::UUID`, driverID)
+	_, err = tx.Exec(ctx, `SELECT driver_release_job($1::uuid,$2::uuid)`, driverID, tripID)
 	return err
 }
 

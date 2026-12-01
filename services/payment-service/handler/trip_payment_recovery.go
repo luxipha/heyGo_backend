@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/luxipha/heyGo_backend/services/payment-service/service"
 	"log/slog"
 	"time"
 )
@@ -10,6 +11,18 @@ import (
 // Reconciliation is independent of the Rider reopening the app or webhook
 // delivery. The oldest attempted checks rotate through a bounded batch.
 func ReconcileTripPaymentsOnce(ctx context.Context, pool *pgxpool.Pool, verifier tripVerifier) error {
+	ctx, cancelAll := context.WithTimeout(ctx, 45*time.Second)
+	defer cancelAll()
+	if provider, ok := verifier.(interface{ deliveryRefundProvider }); ok {
+		if configured, ok := verifier.(*service.ConfiguredMonnify); ok {
+			if e := ReconcileDeliveryRefundsOnce(ctx, pool, provider, configured.Key); e != nil {
+				return e
+			}
+		}
+	}
+	if e := ReconcileDeliveryPaymentsOnce(ctx, pool, verifier); e != nil {
+		return e
+	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	rows, e := pool.Query(ctx, `SELECT payment_reference FROM rider_trip_payments WHERE status='pending' AND transaction_reference IS NOT NULL AND updated_at<NOW()-INTERVAL '30 seconds' ORDER BY updated_at LIMIT 20`)

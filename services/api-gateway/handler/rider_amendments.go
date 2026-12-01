@@ -42,7 +42,7 @@ type amendmentBasis struct {
 func (a *riderAmendmentAPI) basis(ctx context.Context, trip, owner string) (amendmentBasis, error) {
 	var b amendmentBasis
 	var destination, stops []byte
-	err := a.pool.QueryRow(ctx, `SELECT t.version,t.status,f.id::text,COALESCE(t.assigned_driver_id::text,''),COALESCE(f.pricing_version_id::text,''),COALESCE(f.pricing_market_code,''),f.package_slug,ROUND(f.total_fare_minor)::bigint,ST_Y(f.pickup::geometry),ST_X(f.pickup::geometry),f.destination_metadata,t.stops,t.no_show_debt_kobo,t.offer_discount_kobo FROM trips t JOIN ride_fares f ON f.id=t.ride_fare_id WHERE t.id=$1::uuid AND t.rider_id=$2::uuid`, trip, owner).Scan(&b.Version, &b.Status, &b.FareID, &b.DriverID, &b.PricingID, &b.Market, &b.Slug, &b.Fare, &b.Pickup.Latitude, &b.Pickup.Longitude, &destination, &stops, &b.Debt, &b.Discount)
+	err := a.pool.QueryRow(ctx, `SELECT t.version,t.status,f.id::text,COALESCE(t.assigned_driver_id::text,''),COALESCE(f.pricing_version_id::text,''),COALESCE(f.pricing_market_code,''),f.package_slug,ROUND(f.total_fare_minor)::bigint,ST_Y(f.pickup::geometry),ST_X(f.pickup::geometry),f.destination_metadata,t.stops,t.no_show_debt_kobo,t.offer_discount_kobo FROM trips t JOIN ride_fares f ON f.id=t.ride_fare_id WHERE t.id=$1::uuid AND t.rider_id=$2::uuid AND NOT EXISTS(SELECT 1 FROM logistics_trip_requirements WHERE trip_id=t.id)`, trip, owner).Scan(&b.Version, &b.Status, &b.FareID, &b.DriverID, &b.PricingID, &b.Market, &b.Slug, &b.Fare, &b.Pickup.Latitude, &b.Pickup.Longitude, &destination, &stops, &b.Debt, &b.Discount)
 	if err != nil {
 		return b, err
 	}

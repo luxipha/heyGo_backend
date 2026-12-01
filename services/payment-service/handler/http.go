@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/luxipha/heyGo_backend/services/payment-service/repo"
 	"github.com/luxipha/heyGo_backend/services/payment-service/service"
@@ -101,6 +102,8 @@ func NewHTTPHandlerWithTopups(secret string, svc repo.Service, bus *pubsub.Clien
 		r.POST("/internal/hero-transfers", h.heroTransfer)
 		r.POST("/internal/monnify/test", h.testMonnify)
 		r.POST("/internal/trip-payments/checkout", h.createTripCheckout)
+		r.POST("/internal/delivery-payments/checkout", h.createDeliveryCheckout)
+		r.POST("/internal/delivery-payments/refresh", h.refreshDeliveryPayment)
 		r.POST("/internal/trip-payments/refresh", h.refreshTripPayment)
 		r.POST("/internal/operating-topups", h.createOperatingTopup)
 		r.POST("/internal/no-show-debt-payments", h.createNoShowDebtPayment)
@@ -152,6 +155,14 @@ func (h *WebhookHandler) HandleMoniepoint(c *gin.Context) {
 		return
 	}
 	if h.topups != nil && h.topups.Pool != nil && event.EventType != "SUCCESSFUL_REFUND" && event.EventType != "FAILED_REFUND" {
+		var deliveryExists bool
+		if e := h.topups.Pool.QueryRow(c.Request.Context(), `SELECT EXISTS(SELECT 1 FROM delivery_payments WHERE payment_reference=$1)`, event.EventData.PaymentReference).Scan(&deliveryExists); e != nil {
+			c.JSON(503, gin.H{"code": "payment_lookup_unavailable"})
+			return
+		} else if deliveryExists {
+			h.verifyDeliveryPayment(c, event.EventData.PaymentReference)
+			return
+		}
 		var exists bool
 		if e := h.topups.Pool.QueryRow(c.Request.Context(), `SELECT EXISTS(SELECT 1 FROM rider_trip_payments WHERE payment_reference=$1)`, event.EventData.PaymentReference).Scan(&exists); e != nil {
 			c.JSON(503, gin.H{"error": "payment lookup unavailable"})
@@ -167,6 +178,24 @@ func (h *WebhookHandler) HandleMoniepoint(c *gin.Context) {
 	if event.EventType == "SUCCESSFUL_REFUND" || event.EventType == "FAILED_REFUND" {
 		if h.topups == nil || h.topups.Pool == nil {
 			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "refund reconciliation unavailable"})
+			return
+		}
+		var deliveryRefundID string
+		lookup := h.topups.Pool.QueryRow(c.Request.Context(), `SELECT trip_id::text FROM delivery_refunds WHERE refund_reference=$1`, event.EventData.RefundReference).Scan(&deliveryRefundID)
+		if lookup == nil {
+			if h.topups.RefundExecutor == nil || h.topups.Configured == nil {
+				c.JSON(503, gin.H{"code": "refund_verification_unavailable"})
+				return
+			}
+			if e := reconcileDeliveryRefund(c.Request.Context(), h.topups.Pool, h.topups.RefundExecutor, h.topups.Configured.Key, deliveryRefundID); e != nil {
+				c.JSON(503, gin.H{"code": "refund_reconciliation_unavailable"})
+				return
+			}
+			c.JSON(200, gin.H{"status": "verification_scheduled"})
+			return
+		}
+		if lookup != pgx.ErrNoRows {
+			c.JSON(503, gin.H{"code": "refund_lookup_unavailable"})
 			return
 		}
 		amount, amountErr := monnifyAmountKobo(event.EventData.RefundAmount.String())

@@ -80,10 +80,22 @@ func adminRoutePermission(method, path string) string {
 	}
 	read := method == http.MethodGet
 	switch {
+	case strings.HasPrefix(path, "/admin/deliveries/") && strings.HasSuffix(path, "/refunds"):
+		if read {
+			return permissionFinanceRead
+		}
+		return permissionFinanceWrite
+	case path == "/admin/deliveries" || strings.HasPrefix(path, "/admin/deliveries/"):
+		if read {
+			return permissionTripRead
+		}
+		return permissionSupportWrite
 	case path == "/admin/onboarding/drivers" || path == "/admin/onboarding/summary" || path == "/admin/onboarding/drivers/:driverID":
 		if read {
 			return permissionOnboardingRead
 		}
+	case path == "/admin/settings/logistics-sms":
+		return permissionSettings
 	case strings.HasPrefix(path, "/admin/settings/monnify"):
 		return permissionSettings
 	case strings.HasPrefix(path, "/admin/scheduling/"):

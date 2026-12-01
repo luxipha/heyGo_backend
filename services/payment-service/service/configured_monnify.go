@@ -24,7 +24,9 @@ func (m *ConfiguredMonnify) Config(ctx context.Context, reference string) (*type
 	known := false
 	if reference != "" {
 		e := m.Pool.QueryRow(ctx, `SELECT monnify_config_version FROM rider_trip_payments WHERE payment_reference=$1 OR transaction_reference=$1
-  UNION ALL SELECT monnify_config_version FROM driver_operating_topups WHERE provider_reference=$1 OR provider_transaction_reference=$1
+  UNION ALL SELECT monnify_config_version FROM delivery_payments WHERE payment_reference=$1 OR transaction_reference=$1
+ UNION ALL SELECT p.monnify_config_version FROM delivery_refunds r JOIN delivery_payments p ON p.trip_id=r.trip_id WHERE r.refund_reference=$1
+ UNION ALL SELECT monnify_config_version FROM driver_operating_topups WHERE provider_reference=$1 OR provider_transaction_reference=$1
   UNION ALL SELECT monnify_config_version FROM rider_no_show_debt_payments WHERE provider_reference=$1 OR provider_transaction_reference=$1
   UNION ALL SELECT monnify_config_version FROM payments WHERE payment_reference=$1 OR transaction_reference=$1
   UNION ALL SELECT monnify_config_version FROM hero_stage_payouts WHERE reference=$1 OR transaction_reference=$1

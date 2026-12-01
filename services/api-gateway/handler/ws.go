@@ -78,7 +78,7 @@ func driversWSHandler(ctx *gin.Context, bus *pubsub.Client, connManager *messagi
 	sessionID := uuid.NewString()
 
 	identity := &driver.Driver{Id: driverID}
-	err = pool.QueryRow(ctx.Request.Context(), `SELECT p.display_name,p.photo_url,COALESCE(v.plate,''),COALESCE(v.package_slug,'')
+	err = pool.QueryRow(ctx.Request.Context(), `SELECT p.display_name,p.photo_url,COALESCE(v.plate,''),driver_online_package(p.driver_id)
 		FROM driver_profiles p LEFT JOIN driver_vehicles v ON v.driver_id=p.driver_id WHERE p.driver_id=$1::UUID`, driverID).Scan(&identity.Name, &identity.ProfilePic, &identity.CarPlate, &identity.PackageSlug)
 	if err != nil && err != pgx.ErrNoRows {
 		logs.L().Errorw("driver identity unavailable", "driverID", driverID, "error", err)
@@ -282,11 +282,23 @@ func riderReplayCursor(cursor string) string {
 }
 
 func appendRiderLocation(ctx context.Context, tx pgx.Tx, driverID string, at time.Time, lat, lng float64, deviceCapture ...bool) error {
-	var tripID, riderID, assignmentID string
-	err := tx.QueryRow(ctx, `SELECT t.id::TEXT,t.rider_id::TEXT,t.id::TEXT||':'||a.attempt::TEXT FROM trips t JOIN driver_assignments a ON a.trip_id=t.id AND a.driver_id=t.assigned_driver_id AND a.status='accepted' AND a.responded_at<=$2 WHERE t.assigned_driver_id=$1::UUID AND t.status IN ('accepted','arrived','started') ORDER BY t.updated_at DESC LIMIT 1 FOR SHARE OF t`, driverID, at).Scan(&tripID, &riderID, &assignmentID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
+	rows, err := tx.Query(ctx, `SELECT t.id::text,t.rider_id::text,t.id::text||':'||a.attempt::text FROM trips t JOIN driver_assignments a ON a.trip_id=t.id AND a.driver_id=t.assigned_driver_id AND a.status='accepted' AND a.responded_at<=$2 WHERE t.assigned_driver_id=$1::uuid AND t.status IN('accepted','arrived','started') ORDER BY t.id FOR SHARE OF t`, driverID, at)
+	if err != nil {
+		return err
 	}
+	type scopedJob struct{ trip, rider, assignment string }
+	jobs := []scopedJob{}
+	for rows.Next() {
+		var job scopedJob
+		if err = rows.Scan(&job.trip, &job.rider, &job.assignment); err != nil {
+			break
+		}
+		jobs = append(jobs, job)
+	}
+	if err == nil {
+		err = rows.Err()
+	}
+	rows.Close()
 	if err != nil {
 		return err
 	}
@@ -294,10 +306,14 @@ func appendRiderLocation(ctx context.Context, tx pgx.Tx, driverID string, at tim
 	if len(deviceCapture) > 0 && deviceCapture[0] {
 		source = "device_captured"
 	}
-	data, _ := json.Marshal(map[string]any{"captureTimeSource": source, "tripId": tripID, "assignmentId": assignmentID, "driverId": driverID, "capturedAt": at, "recordedAt": time.Now().UTC(), "freshnessSeconds": 120, "location": map[string]any{"latitude": lat, "longitude": lng}})
-	if err := tripsafety.Observe(ctx, tx, tripID, at, lat, lng); err != nil {
-		return err
+	for _, job := range jobs {
+		data, _ := json.Marshal(map[string]any{"captureTimeSource": source, "tripId": job.trip, "assignmentId": job.assignment, "driverId": driverID, "capturedAt": at, "recordedAt": time.Now().UTC(), "freshnessSeconds": 120, "location": map[string]any{"latitude": lat, "longitude": lng}})
+		if err = tripsafety.Observe(ctx, tx, job.trip, at, lat, lng); err != nil {
+			return err
+		}
+		if _, err = messaging.AppendEventTx(ctx, tx, job.rider, "location:"+job.assignment+":"+at.UTC().Format(time.RFC3339Nano), contracts.DriverEventLocationUpdated, data); err != nil {
+			return err
+		}
 	}
-	_, err = messaging.AppendEventTx(ctx, tx, riderID, "location:"+assignmentID+":"+at.UTC().Format(time.RFC3339Nano), contracts.DriverEventLocationUpdated, data)
-	return err
+	return nil
 }

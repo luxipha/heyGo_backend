@@ -56,11 +56,13 @@ func (c Config) Enforced(registeredAt, now time.Time) (enforced bool, graceUntil
 func DefaultConfig() Config { return Config{Mode: ModeRequired, GraceDays: 14} }
 
 type Eligibility struct {
-	Requirements    []Requirement `json:"requirements"`
-	Completed       int           `json:"completed"`
-	Required        int           `json:"required"`
-	AdminStatus     string        `json:"adminStatus"`
-	EligibleToDrive bool          `json:"eligibleToDrive"`
+	Requirements       []Requirement `json:"requirements"`
+	Completed          int           `json:"completed"`
+	Required           int           `json:"required"`
+	AdminStatus        string        `json:"adminStatus"`
+	EligibleToDrive    bool          `json:"eligibleToDrive"`
+	EligibleToDeliver  bool          `json:"eligibleToDeliver"`
+	EligibleToGoOnline bool          `json:"eligibleToGoOnline"`
 }
 
 func Read(ctx context.Context, pool interface {
@@ -144,7 +146,7 @@ func Read(ctx context.Context, pool interface {
 			result.Completed++
 		}
 	}
-	if err := pool.QueryRow(ctx, `SELECT COALESCE((SELECT eligible_to_drive FROM driver_eligibility WHERE driver_id=$1::UUID),FALSE)`, driverID).Scan(&result.EligibleToDrive); err != nil {
+	if err := pool.QueryRow(ctx, `SELECT COALESCE((SELECT eligible_to_drive FROM driver_eligibility WHERE driver_id=$1::UUID),FALSE), driver_delivery_approved($1::uuid), ((driver_passenger_eligible($1::uuid) AND EXISTS(SELECT 1 FROM ride_categories c WHERE driver_category_eligible($1::uuid,c.slug))) OR driver_delivery_approved($1::uuid))`, driverID).Scan(&result.EligibleToDrive, &result.EligibleToDeliver, &result.EligibleToGoOnline); err != nil {
 		return Eligibility{}, fmt.Errorf("read driver online gate: %w", err)
 	}
 	return result, nil

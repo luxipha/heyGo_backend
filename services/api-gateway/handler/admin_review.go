@@ -24,6 +24,8 @@ func registerAdminReviewRoutes(group *gin.RouterGroup, a *adminAPI) {
 	phoneLimiter := httpmiddleware.NewRateLimiter(10, time.Minute)
 	group.POST("/drivers/:driverID/phone/request", a.requireCSRF, phoneLimiter.Middleware, func(c *gin.Context) { a.phoneAssist(c, false) })
 	group.POST("/drivers/:driverID/phone/confirm", a.requireCSRF, phoneLimiter.Middleware, func(c *gin.Context) { a.phoneAssist(c, true) })
+	group.GET("/drivers/:driverID/logistics-profile", a.logisticsPartner)
+	group.POST("/drivers/:driverID/logistics-review", a.requireCSRF, a.reviewLogisticsPartner)
 	group.GET("/drivers", a.listDrivers)
 	group.GET("/drivers/summary", a.partnerSummary)
 	group.GET("/drivers/:driverID/vehicles", a.vehicles)

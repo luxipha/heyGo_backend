@@ -38,6 +38,11 @@ func (a *heroesAPI) registerDevice(c *gin.Context) {
 		return
 	}
 	defer tx.Rollback(ctx)
+	// Serialize registrations of one token (two tabs, or a tap racing the start-up refresh).
+	if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, token); err != nil {
+		heroFailure(c)
+		return
+	}
 	// The same device ID or token used by another Hero (a shared phone) moves to this one.
 	if _, err = tx.Exec(ctx, `DELETE FROM hero_devices WHERE (push_token=$1 OR id=$2) AND NOT (id=$2 AND hero_id=$3::uuid)`, token, id, heroID(c)); err != nil {
 		heroFailure(c)

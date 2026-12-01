@@ -8,6 +8,7 @@ COPY go.mod go.sum ./
 RUN go mod download
 # Copy the source code
 COPY services/payment-service/ ./services/payment-service/
+COPY services/trip-service/types/ ./services/trip-service/types/
 COPY shared/ ./shared/
 # Build the binary
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -o main ./services/payment-service

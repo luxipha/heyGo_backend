@@ -172,6 +172,21 @@ func (s *fcmSender) sendWithData(ctx context.Context, token, title, body string,
 	}
 	message := fcmMessage{Token: token, Data: data}
 	message.Notification.Title, message.Notification.Body = title, body
+	return s.post(ctx, accessToken, message)
+}
+
+// sendWebData sends a data-only web push. The Heroes service worker shows it, so the
+// notification looks the same whether or not the app is open. ttl drops stale messages.
+func (s *fcmSender) sendWebData(ctx context.Context, token string, data map[string]string, ttl time.Duration) error {
+	accessToken, err := s.accessToken(ctx)
+	if err != nil {
+		return err
+	}
+	return s.post(ctx, accessToken, map[string]any{"token": token, "data": data,
+		"webpush": map[string]any{"headers": map[string]string{"Urgency": "high", "TTL": fmt.Sprint(int(ttl.Seconds()))}}})
+}
+
+func (s *fcmSender) post(ctx context.Context, accessToken string, message any) error {
 	payload, err := json.Marshal(map[string]any{"message": message})
 	if err != nil {
 		return err
@@ -323,6 +338,10 @@ func nullableNotificationDriverID(driverID string) any {
 }
 
 func finishPushDelivery(ctx context.Context, pool *pgxpool.Pool, job pendingPushDelivery, sendErr error) {
+	if job.Audience == "hero" {
+		finishHeroPushDelivery(ctx, pool, job, sendErr)
+		return
+	}
 	if job.Audience == "rider" {
 		if !riderPushStillAllowed(ctx, pool, job) {
 			return

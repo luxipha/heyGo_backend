@@ -9,6 +9,10 @@ import (
 // RepayArrears applies available Operating Balance to previously assessed charges.
 // The caller must hold the account row lock and commit credits and repayments together.
 func RepayArrears(ctx context.Context, tx pgx.Tx, driverID, sourceKind string, balance *int64) error {
+	var reserved int64
+	if err := tx.QueryRow(ctx, `SELECT refund_reserved_kobo FROM driver_operating_accounts WHERE driver_id=$1::uuid`, driverID).Scan(&reserved); err != nil {
+		return err
+	}
 	rows, err := tx.Query(ctx, `SELECT c.id::TEXT,c.amount_kobo
 		FROM trip_statutory_charges c WHERE c.driver_id=$1::UUID AND c.bearer='driver' AND c.funding_source='operating_balance'
 		AND c.amount_kobo>COALESCE((SELECT SUM(r.amount_kobo) FROM statutory_charge_repayments r WHERE r.charge_id=c.id),0)
@@ -40,12 +44,12 @@ func RepayArrears(ctx context.Context, tx pgx.Tx, driverID, sourceKind string, b
 			return err
 		}
 		left := d.amount - paid
-		if left <= 0 || *balance <= 0 {
+		if left <= 0 || *balance <= reserved {
 			continue
 		}
 		pay := left
-		if pay > *balance {
-			pay = *balance
+		if pay > *balance-reserved {
+			pay = *balance - reserved
 		}
 		if pay <= 0 {
 			continue

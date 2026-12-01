@@ -142,7 +142,7 @@ func (a *driverAPI) submitNoShowClaim(ctx *gin.Context) {
 	var arrivedAt, cancelledAt, scheduledAt *time.Time
 	var cancelledByRider bool
 	err = tx.QueryRow(dbctx, `SELECT rider_id::TEXT,status,COALESCE(market_code,''),arrived_at,cancelled_at,COALESCE(cancellation_actor_id=rider_id,FALSE),(SELECT pickup_at FROM scheduled_rides WHERE trip_id=trips.id) FROM trips
-		WHERE id=$1::UUID AND assigned_driver_id=$2::UUID FOR UPDATE`, tripID, driver).Scan(&rider, &status, &market, &arrivedAt, &cancelledAt, &cancelledByRider, &scheduledAt)
+		WHERE id=$1::UUID AND assigned_driver_id=$2::UUID AND NOT EXISTS(SELECT 1 FROM logistics_trip_requirements WHERE trip_id=trips.id) FOR UPDATE`, tripID, driver).Scan(&rider, &status, &market, &arrivedAt, &cancelledAt, &cancelledByRider, &scheduledAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		driverError(ctx, http.StatusNotFound, "trip_not_found", "Trip was not found")
 		return
@@ -215,10 +215,7 @@ func (a *driverAPI) submitNoShowClaim(ctx *gin.Context) {
 		driverError(ctx, http.StatusServiceUnavailable, "no_show_unavailable", "No-show claim could not be submitted")
 		return
 	}
-	if _, err = tx.Exec(dbctx, `UPDATE drivers SET status=CASE WHEN online_requested AND driver_balance_eligible(id,online_market_code)
-		AND COALESCE((SELECT eligible_to_drive FROM driver_eligibility WHERE driver_id=drivers.id),FALSE) THEN 'available' ELSE 'offline' END,
-		available=online_requested AND driver_balance_eligible(id,online_market_code)
-		AND COALESCE((SELECT eligible_to_drive FROM driver_eligibility WHERE driver_id=drivers.id),FALSE),updated_at=NOW() WHERE id=$1::UUID`, driver); err != nil {
+	if _, err = tx.Exec(dbctx, `SELECT driver_release_job($1::uuid,$2::uuid)`, driver, tripID); err != nil {
 		driverError(ctx, http.StatusServiceUnavailable, "no_show_unavailable", "No-show claim could not be submitted")
 		return
 	}
@@ -842,10 +839,7 @@ func settleNoShowDebtTransfers(ctx *gin.Context, tx pgx.Tx, tripID, collectorID 
 			return err
 		}
 	}
-	if _, err := tx.Exec(dbctx, `UPDATE drivers SET status=CASE WHEN online_requested AND driver_balance_eligible(id,online_market_code)
-		AND COALESCE((SELECT eligible_to_drive FROM driver_eligibility WHERE driver_id=drivers.id),FALSE) THEN 'available' ELSE 'offline' END,
-		available=online_requested AND driver_balance_eligible(id,online_market_code)
-		AND COALESCE((SELECT eligible_to_drive FROM driver_eligibility WHERE driver_id=drivers.id),FALSE),updated_at=NOW() WHERE id=$1::UUID`, collectorID); err != nil {
+	if _, err := tx.Exec(dbctx, `SELECT driver_release_job($1::uuid,$2::uuid)`, collectorID, tripID); err != nil {
 		return err
 	}
 	return nil

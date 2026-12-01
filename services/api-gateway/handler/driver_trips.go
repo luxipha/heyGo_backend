@@ -13,6 +13,7 @@ import (
 )
 
 type driverTripDetail struct {
+	Delivery                json.RawMessage         `json:"delivery,omitempty"`
 	ScheduledBookingID      *string                 `json:"scheduledBookingId"`
 	ScheduledPickupAt       *time.Time              `json:"scheduledPickupAt"`
 	RidePreferences         json.RawMessage         `json:"ridePreferences"`
@@ -83,6 +84,14 @@ func (a *driverAPI) tripDetail(ctx *gin.Context) {
 	charges, err := readDriverStatutoryCharges(ctx.Request.Context(), a.pool, driverID(ctx), trip.ID)
 	if err != nil {
 		driverError(ctx, http.StatusServiceUnavailable, "trip_unavailable", "Trip is unavailable")
+		return
+	}
+	if err := a.pool.QueryRow(ctx.Request.Context(), `SELECT delivery_metadata($1::uuid)`, trip.ID).Scan(&trip.Delivery); err != nil {
+		accountError(ctx)
+		return
+	}
+	if len(trip.Delivery) > 0 && string(trip.Delivery) != "null" && (trip.Status == "assigned" || trip.Status == "pending") {
+		driverError(ctx, 409, "delivery_acceptance_required", "Accept the delivery before opening navigation details.")
 		return
 	}
 	trip.StatutoryCharges = charges

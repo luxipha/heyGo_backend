@@ -129,6 +129,9 @@ func TestHeroesActivationSplitToggleAndPayments(t *testing.T) {
 	exec(`INSERT INTO trip_geofences(id,kind,code,name,version,boundary,status,effective_from,created_by,approved_by,approved_at)VALUES($1::uuid,'market',$2,$2,1,ST_GeomFromText('MULTIPOLYGON(((100 10,101 10,101 11,100 11,100 10)))',4326),'approved',now()-interval '1 day',$3::uuid,$4::uuid,now())`, uuid.NewString(), market, staff, approver)
 	exec(`INSERT INTO operating_balance_policies(id,market_code,version,minimum_kobo,warning_kobo,allow_negative,maximum_negative_kobo,status,effective_from,created_by,approved_by,approved_at)VALUES($1::uuid,$2,1,0,0,false,0,'approved',now()-interval '1 day',$3::uuid,$4::uuid,now())`, uuid.NewString(), market, staff, approver)
 	exec(`INSERT INTO driver_live_locations(driver_id,location)VALUES($1::uuid,ST_SetSRID(ST_MakePoint(100.5,10.5),4326)::geography)`, driver)
+	// The owning registration service now enforces the same live-socket
+	// requirement as the HTTP Go Online preflight.
+	exec(`INSERT INTO driver_socket_sessions(driver_id,session_id,expires_at) VALUES($1::uuid,$2::uuid,NOW()+INTERVAL '1 hour')`, driver, uuid.NewString())
 	if _, e := repo.UpsertOnline(ctx, &driverpb.Driver{Id: driver, PackageSlug: "sedan"}); e != nil {
 		t.Fatal(e)
 	}

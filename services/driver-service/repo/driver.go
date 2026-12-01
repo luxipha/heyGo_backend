@@ -82,12 +82,13 @@ func (r *postgresDriverRepo) UpsertOnline(ctx context.Context, d *pb.Driver) (*p
 		return nil, err
 	}
 	result, err := tx.Exec(ctx, `INSERT INTO drivers(id,name,profile_pic,car_plate,package_slug,status,available,online_requested,location,online_market_code,last_seen_at)
-	SELECT p.driver_id,p.display_name,p.photo_url,v.plate,v.package_slug,'available',TRUE,TRUE,l.location,driver_market_at(l.location),NOW()
-	FROM driver_profiles p JOIN driver_vehicles v ON v.driver_id=p.driver_id
+	SELECT p.driver_id,p.display_name,p.photo_url,COALESCE(v.plate,''),driver_online_package(p.driver_id),'available',TRUE,TRUE,l.location,driver_market_at(l.location),NOW()
+	FROM driver_profiles p LEFT JOIN driver_vehicles v ON v.driver_id=p.driver_id
 	JOIN driver_eligibility e ON e.driver_id=p.driver_id
 	JOIN driver_live_locations l ON l.driver_id=p.driver_id
-	WHERE p.driver_id=$1::UUID AND driver_category_eligible(p.driver_id,$2) AND e.eligible_to_drive=TRUE
+	WHERE p.driver_id=$1::UUID AND driver_online_package(p.driver_id)=$2 AND driver_online_eligible(p.driver_id,driver_market_at(l.location))
 	AND l.recorded_at>=NOW()-INTERVAL '30 minutes'
+	AND EXISTS(SELECT 1 FROM driver_socket_sessions socket WHERE socket.driver_id=p.driver_id AND socket.expires_at>NOW())
 	AND driver_balance_eligible(p.driver_id,driver_market_at(l.location))
 	ON CONFLICT(id) DO UPDATE SET name=EXCLUDED.name,profile_pic=EXCLUDED.profile_pic,car_plate=EXCLUDED.car_plate,package_slug=EXCLUDED.package_slug,
 	status=CASE WHEN drivers.status IN ('on_trip','offered') THEN drivers.status ELSE 'available' END,
@@ -198,7 +199,7 @@ func (r *postgresDriverRepo) MatchAndReserve(ctx context.Context, tripID, packag
 	err = tx.QueryRow(ctx, `SELECT d.id::TEXT,d.name,d.profile_pic,d.car_plate,d.package_slug,ST_Y(d.location::geometry),ST_X(d.location::geometry),ST_Distance(d.location,ST_SetSRID(ST_MakePoint($3,$2),4326)::geography)
 	FROM drivers d JOIN users u ON u.id=d.id JOIN driver_eligibility e ON e.driver_id=d.id
 	JOIN driver_live_locations l ON l.driver_id=d.id JOIN trips t ON t.id=$5::UUID
-	WHERE `+driverstate.AvailabilityPredicateForTrip("t.market_code", "$1", "ST_SetSRID(ST_MakePoint($3,$2),4326)::geography", "$4", "t.id")+` AND driver_ride_preference_matches(d.id,t.id) AND NOT EXISTS(SELECT 1 FROM driver_assignments a WHERE a.trip_id=$5::UUID AND a.driver_id=d.id)
+	WHERE `+driverstate.AvailabilityPredicateForTrip("t.market_code", "$1", "ST_SetSRID(ST_MakePoint($3,$2),4326)::geography", "$4", "t.id")+` AND (EXISTS(SELECT 1 FROM logistics_trip_requirements delivery WHERE delivery.trip_id=t.id) OR driver_ride_preference_matches(d.id,t.id)) AND NOT EXISTS(SELECT 1 FROM driver_assignments a WHERE a.trip_id=$5::UUID AND a.driver_id=d.id)
 	ORDER BY CASE WHEN d.id=t.preferred_driver_id THEN 0 ELSE 1 END,ST_Distance(d.location,ST_SetSRID(ST_MakePoint($3,$2),4326)::geography)-LEAST(GREATEST(COALESCE(u.provider_trust_score,100)-100,0)*2,$6),d.last_seen_at DESC FOR UPDATE OF d SKIP LOCKED LIMIT 1`, packageSlug, lat, lng, radius, tripID, trustDistanceAdvantageMeters).Scan(&c.Driver.Id, &c.Driver.Name, &c.Driver.ProfilePic, &c.Driver.CarPlate, &c.Driver.PackageSlug, &c.Driver.Location.Latitude, &c.Driver.Location.Longitude, &c.Distance)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if err := finishMatching(ctx, tx, tripID, "no_drivers"); err != nil {
@@ -216,10 +217,10 @@ func (r *postgresDriverRepo) MatchAndReserve(ctx context.Context, tripID, packag
 	if err := tx.QueryRow(ctx, `SELECT COALESCE(MAX(attempt),0)+1 FROM driver_assignments WHERE trip_id=$1::UUID`, tripID).Scan(&c.Attempt); err != nil {
 		return nil, err
 	}
-	if err := tx.QueryRow(ctx, `INSERT INTO driver_assignments(trip_id,driver_id,attempt,status,expires_at,trip_payload) VALUES($1::UUID,$2::UUID,$3,'offered',LEAST(NOW()+make_interval(secs=>$4),(SELECT matching_deadline FROM trips WHERE id=$1::UUID)),$5) RETURNING expires_at`, tripID, c.Driver.Id, c.Attempt, ttl.Seconds(), payload).Scan(&c.ExpiresAt); err != nil {
+	if err := tx.QueryRow(ctx, `INSERT INTO driver_assignments(trip_id,driver_id,attempt,status,expires_at,trip_payload) VALUES($1::UUID,$2::UUID,$3,'offered',LEAST(NOW()+make_interval(secs=>$4),(SELECT matching_deadline FROM trips WHERE id=$1::UUID)),COALESCE(jsonb_set($5::jsonb,'{trip,delivery}',delivery_metadata($1::uuid)),$5::jsonb)) RETURNING expires_at`, tripID, c.Driver.Id, c.Attempt, ttl.Seconds(), payload).Scan(&c.ExpiresAt); err != nil {
 		return nil, fmt.Errorf("create driver offer: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `UPDATE drivers SET status='offered',available=FALSE,updated_at=NOW() WHERE id=$1::UUID`, c.Driver.Id); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE drivers SET status=CASE WHEN EXISTS(SELECT 1 FROM driver_assignments a WHERE a.driver_id=drivers.id AND a.status='accepted') THEN 'on_trip' ELSE 'offered' END,available=FALSE,updated_at=NOW() WHERE id=$1::UUID`, c.Driver.Id); err != nil {
 		return nil, err
 	}
 	result, err := tx.Exec(ctx, `UPDATE trips SET status='assigned',assigned_driver_id=$2::UUID,updated_at=NOW(),version=version+1 WHERE id=$1::UUID AND status IN('pending','assigned')`, tripID, c.Driver.Id)
@@ -244,6 +245,36 @@ func (r *postgresDriverRepo) MatchAndReserve(ctx context.Context, tripID, packag
 	tripJSON, err = mergeNoShowDebtOfferFields(payload, tripJSON)
 	if err != nil {
 		return nil, err
+	}
+	var deliveryData []byte
+	if err = tx.QueryRow(ctx, `SELECT delivery_metadata($1::uuid)`, tripID).Scan(&deliveryData); err != nil {
+		return nil, err
+	}
+	if len(deliveryData) > 0 && string(deliveryData) != "null" {
+		var fields map[string]json.RawMessage
+		if err = json.Unmarshal(tripJSON, &fields); err != nil {
+			return nil, err
+		}
+		fields["delivery"] = deliveryData
+		// Preserve route metrics, withhold exact navigation geometry until accepted.
+		var routeFields map[string]json.RawMessage
+		if len(fields["route"]) > 0 {
+			if err = json.Unmarshal(fields["route"], &routeFields); err != nil {
+				return nil, err
+			}
+			delete(routeFields, "geometry")
+			fields["route"], err = json.Marshal(routeFields)
+			if err != nil {
+				return nil, err
+			}
+		}
+		delete(fields, "pickupMetadata")
+		delete(fields, "destinationMetadata")
+		delete(fields, "pickupNote")
+		tripJSON, err = json.Marshal(fields)
+		if err != nil {
+			return nil, err
+		}
 	}
 	offer, err := json.Marshal(map[string]any{"trip": json.RawMessage(tripJSON), "offer": map[string]any{"attempt": c.Attempt, "expiresAt": c.ExpiresAt}})
 	if err != nil {
@@ -339,8 +370,7 @@ func (r *postgresDriverRepo) DeclineAssignment(ctx context.Context, tripID, driv
 	if err != nil {
 		return nil, err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE drivers SET status=CASE WHEN online_requested AND driver_balance_eligible(id,online_market_code) AND COALESCE((SELECT eligible_to_drive FROM driver_eligibility WHERE driver_id=drivers.id),FALSE) THEN 'available' ELSE 'offline' END,
-		available=online_requested AND driver_balance_eligible(id,online_market_code) AND COALESCE((SELECT eligible_to_drive FROM driver_eligibility WHERE driver_id=drivers.id),FALSE),updated_at=NOW() WHERE id=$1::UUID`, driverID); err != nil {
+	if _, err := tx.Exec(ctx, `SELECT driver_release_job($1::uuid,$2::uuid)`, driverID, tripID); err != nil {
 		return nil, err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE trips SET status='pending',assigned_driver_id=NULL,updated_at=NOW(),version=version+1 WHERE id=$1::UUID AND status='assigned'`, tripID); err != nil {
@@ -387,8 +417,7 @@ func (r *postgresDriverRepo) ExpireOffers(ctx context.Context, limit int) ([]Ret
 		if _, err := tx.Exec(ctx, `UPDATE driver_assignments SET status='timed_out',responded_at=NOW() WHERE trip_id=$1::UUID AND driver_id=$2::UUID AND status='offered'`, item.tripID, item.driverID); err != nil {
 			return nil, err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE drivers SET status=CASE WHEN online_requested AND driver_balance_eligible(id,online_market_code) AND COALESCE((SELECT eligible_to_drive FROM driver_eligibility WHERE driver_id=drivers.id),FALSE) THEN 'available' ELSE 'offline' END,
-			available=online_requested AND driver_balance_eligible(id,online_market_code) AND COALESCE((SELECT eligible_to_drive FROM driver_eligibility WHERE driver_id=drivers.id),FALSE),updated_at=NOW() WHERE id=$1::UUID`, item.driverID); err != nil {
+		if _, err := tx.Exec(ctx, `SELECT driver_release_job($1::uuid,$2::uuid)`, item.driverID, item.tripID); err != nil {
 			return nil, err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE trips SET status='pending',assigned_driver_id=NULL,updated_at=NOW(),version=version+1 WHERE id=$1::UUID AND status='assigned'`, item.tripID); err != nil {
@@ -419,7 +448,7 @@ func finishMatching(ctx context.Context, tx pgx.Tx, tripID, outcome string) erro
 	if _, err := tx.Exec(ctx, `UPDATE driver_assignments SET status='timed_out',responded_at=NOW() WHERE trip_id=$1::UUID AND status='offered'`, tripID); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE drivers SET status='offline',available=FALSE WHERE id=(SELECT assigned_driver_id FROM trips WHERE id=$1::UUID) AND status='offered'`, tripID); err != nil {
+	if _, err := tx.Exec(ctx, `SELECT driver_release_job((SELECT assigned_driver_id FROM trips WHERE id=$1::uuid),$1::uuid)`, tripID); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `SELECT refresh_driver_operating_market(assigned_driver_id) FROM trips WHERE id=$1::UUID AND assigned_driver_id IS NOT NULL`, tripID); err != nil {

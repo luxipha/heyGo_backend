@@ -220,6 +220,38 @@ func TestRiderHomeOwnershipRecoveryAndAvailability(t *testing.T) {
 	if before != after {
 		t.Fatal("former assignment forwarded location")
 	}
+
+	// One GPS capture must reach each accepted job through its own scoped event.
+	extraFare, extraTrip := uuid.NewString(), uuid.NewString()
+	exec(`INSERT INTO ride_fares(id,rider_id,package_slug,total_fare_minor,route)VALUES($1::uuid,$2::uuid,'sedan',100000,'{}')`, extraFare, other)
+	exec(`INSERT INTO trips(id,rider_id,ride_fare_id,assigned_driver_id,status)VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid,'accepted')`, extraTrip, other, extraFare, driver)
+	exec(`INSERT INTO logistics_trip_requirements(trip_id,size,weight_grams)VALUES($1::uuid,'small',1000)`, extraTrip)
+	exec(`INSERT INTO driver_assignments(trip_id,driver_id,attempt,status,expires_at,responded_at,trip_payload)VALUES($1::uuid,$2::uuid,1,'accepted',now()+INTERVAL '1 hour',now(),'{}')`, extraTrip, driver)
+	exec(`UPDATE driver_assignments SET status='accepted' WHERE trip_id=$1::uuid`, trip)
+	at := time.Now().UTC()
+	if err := appendRiderLocation(ctx, tx, driver, at, 6.9, 3.9); err != nil {
+		t.Fatal(err)
+	}
+	for owner, want := range map[string]string{rider: trip, other: extraTrip} {
+		var data []byte
+		if err := tx.QueryRow(ctx, `SELECT data FROM user_events WHERE recipient_id=$1::uuid AND type=$2 ORDER BY id DESC LIMIT 1`, owner, contracts.DriverEventLocationUpdated).Scan(&data); err != nil {
+			t.Fatal(err)
+		}
+		var payload map[string]any
+		if json.Unmarshal(data, &payload) != nil || payload["tripId"] != want {
+			t.Fatalf("cross-job GPS disclosure: %s", data)
+		}
+	}
+	exec(`UPDATE driver_assignments SET status='cancelled' WHERE trip_id=$1::uuid`, trip)
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM user_events WHERE recipient_id=$1::uuid`, rider).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	if err := appendRiderLocation(ctx, tx, driver, at.Add(time.Millisecond), 6.9, 3.9); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM user_events WHERE recipient_id=$1::uuid`, rider).Scan(&after); err != nil || before != after {
+		t.Fatal("cancelled job retained GPS access", err)
+	}
 	var appended int64
 	hooked := &riderHandoffDB{riderHomeDB: tx, beforeSnapshot: func() {
 		event, err := messaging.AppendEventTx(ctx, tx, rider, "handoff-test", "trip.event.started", json.RawMessage(`{"tripId":"`+trip+`"}`))

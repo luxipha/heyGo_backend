@@ -4,6 +4,12 @@ import argparse,json,os,re,shlex,shutil,socket,subprocess,sys,time,urllib.reques
 from pathlib import Path
 from urllib.parse import urlsplit,unquote,parse_qs
 ROOT=Path(__file__).resolve().parents[1];DEV=ROOT/'.dev';SERVICES=['trip-service','driver-service','payment-service','api-gateway']
+def subscription_settings(topic):
+ """Delivery settings matching infra/terraform/messaging.tf: a message that keeps failing goes to
+ the topic's dead-letter topic after 5 attempts, with a 10 s to 600 s retry backoff, instead of
+ being redelivered forever."""
+ base='projects/heygo-admin-local/topics/'
+ return {'topic':base+topic,'ackDeadlineSeconds':30,'deadLetterPolicy':{'deadLetterTopic':base+topic+'.dlq','maxDeliveryAttempts':5},'retryPolicy':{'minimumBackoff':'10s','maximumBackoff':'600s'}}
 def load_profile(path):
  values={}
  for line in path.read_text().splitlines():
@@ -77,18 +83,27 @@ def start(values,initialize=False,service=None,watch=False):
   (DEV/'pubsub-emulator.pid').write_text(str(p.pid)+'\n');wait(lambda:listening(8086),'Pub/Sub emulator',process=p)
  # Provision the actual Go contracts and subscriber groups, not a second topic catalogue.
  constants=dict(re.findall(r'^\s*(\w+)\s*=\s*"((?:trip|driver|payment)\.(?:event|cmd)\.[^"]+)"',(ROOT/'shared/contracts/messaging.go').read_text(),re.M))
- def put(path,body):
-  req=urllib.request.Request('http://127.0.0.1:8086/v1/projects/heygo-admin-local/'+path,data=json.dumps(body).encode(),method='PUT',headers={'Content-Type':'application/json'})
+ def request(method,path,body):
+  req=urllib.request.Request('http://127.0.0.1:8086/v1/projects/heygo-admin-local/'+path,data=json.dumps(body).encode(),method=method,headers={'Content-Type':'application/json'})
   try:
    with urllib.request.urlopen(req,timeout=5) as r:r.read()
+   return 200
   except urllib.error.HTTPError as e:
    if e.code!=409:raise RuntimeError('Emulator provisioning failed')
- for topic in constants.values():put('topics/'+topic,{})
+   return 409
+ def put(path,body):return request('PUT',path,body)
+ for topic in constants.values():
+  put('topics/'+topic,{});put('topics/'+topic+'.dlq',{})
  for subscriber_service in SERVICES:
   source=(ROOT/'services'/subscriber_service/'main.go').read_text();group=re.search(r'groupID\s*=\s*"([^"]+)"',source);topics=re.search(r'topics\s*=\s*\[\]string\{([^}]+)\}',source,re.S)
   if not group or not topics:raise RuntimeError('Cannot resolve service messaging contracts: '+subscriber_service)
   for symbol in re.findall(r'contracts\.(\w+)',topics.group(1)):
-   topic=constants[symbol];name=group.group(1)+'-'+topic.replace('.','-');put('subscriptions/'+name,{'topic':'projects/heygo-admin-local/topics/'+topic,'ackDeadlineSeconds':30})
+   topic=constants[symbol];name=group.group(1)+'-'+topic.replace('.','-');settings=subscription_settings(topic)
+   # An existing subscription keeps its old delivery settings unless it is updated.
+   if put('subscriptions/'+name,settings)==409:
+    request('PATCH','subscriptions/'+name,{'subscription':{'name':'projects/heygo-admin-local/subscriptions/'+name,**{k:settings[k] for k in ('deadLetterPolicy','retryPolicy')}},'updateMask':'deadLetterPolicy,retryPolicy'})
+   # Local only: a subscription on the dead-letter topic so failed messages can be inspected.
+   put('subscriptions/dead-letter-'+name,{'topic':'projects/heygo-admin-local/topics/'+topic+'.dlq','ackDeadlineSeconds':30})
  print('Pub/Sub emulator and service subscriptions ready',flush=True)
  if service:
   env['ENV_FILE']=str(DEV/'admin-local.env')

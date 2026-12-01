@@ -360,7 +360,10 @@ func (r *postgresTripRepo) UpdateWithDriver(ctx context.Context, tripID string, 
 		UPDATE trips t SET assigned_driver_id=$2::UUID,status='accepted',updated_at=NOW(),version=version+1
 		FROM driver_assignments a, drivers d
 		WHERE t.id=$1::UUID AND a.trip_id=t.id AND a.driver_id=$2::UUID
-		  AND d.id=a.driver_id AND d.online_requested=TRUE AND d.status='offered' AND driver_home_matches(d.id,t.id)
+		  AND d.id=a.driver_id AND d.online_requested=TRUE AND d.status IN('offered','on_trip') AND driver_stack_allows(d.id,t.id) AND driver_home_matches(d.id,t.id)
+		  AND ((NOT EXISTS(SELECT 1 FROM logistics_trip_requirements delivery WHERE delivery.trip_id=t.id)
+              AND NOT EXISTS(SELECT 1 FROM logistics_partner_profiles p WHERE p.driver_id=d.id AND (p.wheel_type<>'car' OR p.purpose='packages')))
+              OR logistics_trip_candidate(d.id,t.id))
 		  AND a.status='offered' AND a.expires_at>NOW() AND COALESCE(t.matching_deadline,t.created_at+INTERVAL '2 minutes')>NOW() AND t.status IN ('pending','assigned')`, tripID, driver.Id)
 	if err != nil {
 		return nil, fmt.Errorf("accept trip: %w", err)
@@ -396,6 +399,14 @@ func (r *postgresTripRepo) UpdateWithDriver(ctx context.Context, tripID string, 
 }
 
 func (r *postgresTripRepo) Start(ctx context.Context, tripID, actorID string) (*types.TripModel, bool, error) {
+	var deliveryJob bool
+	if err := r.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM logistics_trip_requirements WHERE trip_id=$1::uuid)`, tripID).Scan(&deliveryJob); err != nil {
+		return nil, false, err
+	}
+	if deliveryJob {
+		return nil, false, errors.New("use delivery custody API")
+	}
+
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return nil, false, err
@@ -428,6 +439,14 @@ func (r *postgresTripRepo) Start(ctx context.Context, tripID, actorID string) (*
 }
 
 func (r *postgresTripRepo) Arrive(ctx context.Context, tripID, actorID string) (*types.TripModel, bool, error) {
+	var deliveryJob bool
+	if err := r.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM logistics_trip_requirements WHERE trip_id=$1::uuid)`, tripID).Scan(&deliveryJob); err != nil {
+		return nil, false, err
+	}
+	if deliveryJob {
+		return nil, false, errors.New("use delivery custody API")
+	}
+
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return nil, false, fmt.Errorf("begin trip arrival: %w", err)
@@ -488,6 +507,14 @@ func scanTrip(row rowScanner) (*types.TripModel, error) {
 }
 
 func (r *postgresTripRepo) Complete(ctx context.Context, tripID, actorID string) (*types.TripModel, bool, error) {
+	var deliveryJob bool
+	if err := r.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM logistics_trip_requirements WHERE trip_id=$1::uuid)`, tripID).Scan(&deliveryJob); err != nil {
+		return nil, false, err
+	}
+	if deliveryJob {
+		return nil, false, errors.New("use delivery custody API")
+	}
+
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return nil, false, err
@@ -554,8 +581,7 @@ func (r *postgresTripRepo) Complete(ctx context.Context, tripID, actorID string)
 				return nil, false, fmt.Errorf("trip no-show debt allocation mismatch: allocated=%d expected=%d err=%v", allocated, noShowDebtKobo, err)
 			}
 		}
-		if _, err := tx.Exec(ctx, `UPDATE drivers SET status=CASE WHEN online_requested AND driver_balance_eligible(id,online_market_code) AND COALESCE((SELECT eligible_to_drive FROM driver_eligibility WHERE driver_id=drivers.id),FALSE) THEN 'available' ELSE 'offline' END,
-			available=online_requested AND driver_balance_eligible(id,online_market_code) AND COALESCE((SELECT eligible_to_drive FROM driver_eligibility WHERE driver_id=drivers.id),FALSE),updated_at=NOW() WHERE id=$1::UUID`, actorID); err != nil {
+		if _, err := tx.Exec(ctx, `SELECT driver_release_job($1::uuid,$2::uuid)`, actorID, tripID); err != nil {
 			return nil, false, err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE driver_assignments SET status='completed',responded_at=NOW() WHERE trip_id=$1::UUID AND status='accepted'`, tripID); err != nil {
@@ -576,6 +602,14 @@ func (r *postgresTripRepo) Complete(ctx context.Context, tripID, actorID string)
 }
 
 func (r *postgresTripRepo) Cancel(ctx context.Context, tripID, actorID, reason string) (*types.TripModel, bool, error) {
+	var deliveryJob bool
+	if err := r.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM logistics_trip_requirements WHERE trip_id=$1::uuid)`, tripID).Scan(&deliveryJob); err != nil {
+		return nil, false, err
+	}
+	if deliveryJob {
+		return nil, false, errors.New("use delivery custody API")
+	}
+
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return nil, false, err
@@ -599,9 +633,7 @@ func (r *postgresTripRepo) Cancel(ctx context.Context, tripID, actorID, reason s
 		if err := enqueueTripTrustEvents(ctx, tx, tripID, "cancelled", actorID); err != nil {
 			return nil, false, err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE drivers SET status=CASE WHEN online_requested AND driver_balance_eligible(id,online_market_code) AND COALESCE((SELECT eligible_to_drive FROM driver_eligibility WHERE driver_id=drivers.id),FALSE) THEN 'available' ELSE 'offline' END,
-			available=online_requested AND driver_balance_eligible(id,online_market_code) AND COALESCE((SELECT eligible_to_drive FROM driver_eligibility WHERE driver_id=drivers.id),FALSE),updated_at=NOW()
-			WHERE id=(SELECT assigned_driver_id FROM trips WHERE id=$1::UUID)`, tripID); err != nil {
+		if _, err := tx.Exec(ctx, `SELECT driver_release_job((SELECT assigned_driver_id FROM trips WHERE id=$1::uuid),$1::uuid)`, tripID); err != nil {
 			return nil, false, err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE driver_assignments SET status='cancelled',responded_at=NOW() WHERE trip_id=$1::UUID AND status IN ('offered','accepted')`, tripID); err != nil {

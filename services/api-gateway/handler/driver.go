@@ -28,6 +28,9 @@ func registerDriverRoutes(authenticated *gin.RouterGroup, pool *pgxpool.Pool, fi
 	api := &driverAPI{pool: pool, files: files}
 	authenticated.POST("/routes/driver", gatewayauth.RequireRole("driver"), api.route)
 	driver := authenticated.Group("/driver", gatewayauth.RequireRole("driver"))
+	driver.GET("/logistics-eligibility", api.logisticsEligibility)
+	driver.GET("/logistics-profile", api.logisticsProfile)
+	driver.PUT("/logistics-profile", api.putLogisticsProfile)
 	driver.GET("/ride-preferences", api.ridePreferences)
 	driver.PATCH("/ride-preferences/auto-accept", api.toggleAutoAccept)
 	driver.GET("/home-destination", api.homeDestination)
@@ -75,6 +78,7 @@ func registerDriverRoutes(authenticated *gin.RouterGroup, pool *pgxpool.Pool, fi
 	registerDriverNotificationRoutes(driver, api)
 	registerDriverPrivacyRoutes(driver, api)
 	driver.GET("/trips/active", api.activeTrip)
+	driver.GET("/trips/active-jobs", api.activeJobs)
 	driver.GET("/trips/:tripID", api.tripDetail)
 	driver.GET("/trips/:tripID/contact", api.tripRiderContact)
 	driver.GET("/trips/:tripID/receipt", api.tripReceipt)
@@ -347,6 +351,8 @@ func (a *driverAPI) inspection(ctx *gin.Context) {
 }
 
 type activeTripData struct {
+	ExpiresAt           *time.Time      `json:"expiresAt,omitempty"`
+	Delivery            json.RawMessage `json:"delivery,omitempty"`
 	ScheduledBookingID  *string         `json:"scheduledBookingId"`
 	ScheduledPickupAt   *time.Time      `json:"scheduledPickupAt"`
 	RidePreferences     json.RawMessage `json:"ridePreferences"`
@@ -374,22 +380,91 @@ type activeTripData struct {
 }
 
 func (a *driverAPI) readActiveTrip(ctx *gin.Context) (*activeTripData, error) {
+	return a.readActiveJob(ctx, "")
+}
+
+func (a *driverAPI) readActiveJob(ctx *gin.Context, jobID string) (*activeTripData, error) {
 	var trip activeTripData
 	var route []byte
 	err := a.vehicleDB(ctx).QueryRow(ctx.Request.Context(), `SELECT t.id::TEXT,t.status,t.rider_id::TEXT,t.ride_fare_id::TEXT,ROUND(f.total_fare_minor)::BIGINT,t.no_show_debt_kobo,ROUND(f.total_fare_minor)::BIGINT+t.no_show_debt_kobo-t.ride_credit_kobo,t.ride_credit_kobo,f.route,f.pickup_metadata,f.destination_metadata,t.created_at,t.arrived_at,t.started_at
-		FROM trips t JOIN ride_fares f ON f.id=t.ride_fare_id WHERE t.assigned_driver_id=$1::UUID AND t.status IN ('assigned','accepted','arrived','started')
-		ORDER BY t.updated_at DESC LIMIT 1`, driverID(ctx)).Scan(&trip.ID, &trip.Status, &trip.RiderID, &trip.FareID, &trip.FareKobo, &trip.NoShowDebtKobo, &trip.AmountDueKobo, &trip.RideCreditKobo, &route, &trip.PickupMetadata, &trip.DestinationMetadata, &trip.CreatedAt, &trip.ArrivedAt, &trip.StartedAt)
+		FROM trips t JOIN ride_fares f ON f.id=t.ride_fare_id WHERE t.assigned_driver_id=$1::UUID AND t.status IN ('assigned','accepted','arrived','started') AND ($2='' OR t.id=NULLIF($2,'')::uuid)
+		ORDER BY t.updated_at DESC LIMIT 1`, driverID(ctx), jobID).Scan(&trip.ID, &trip.Status, &trip.RiderID, &trip.FareID, &trip.FareKobo, &trip.NoShowDebtKobo, &trip.AmountDueKobo, &trip.RideCreditKobo, &route, &trip.PickupMetadata, &trip.DestinationMetadata, &trip.CreatedAt, &trip.ArrivedAt, &trip.StartedAt)
 	if err != nil {
 		return nil, err
 	}
 	if err := a.vehicleDB(ctx).QueryRow(ctx.Request.Context(), `SELECT ride_preferences,preferences_revision,guest_name,CASE WHEN status IN ('accepted','arrived','started') THEN guest_phone ELSE '' END,pickup_note,stops,route_revision,version FROM trips WHERE id=$1::uuid AND assigned_driver_id=$2::uuid`, trip.ID, driverID(ctx)).Scan(&trip.RidePreferences, &trip.PreferencesRevision, &trip.GuestName, &trip.GuestPhone, &trip.PickupNote, &trip.Stops, &trip.RouteRevision, &trip.Version); err != nil {
 		return nil, err
 	}
+	if err := a.vehicleDB(ctx).QueryRow(ctx.Request.Context(), `SELECT delivery_metadata($1::uuid)`, trip.ID).Scan(&trip.Delivery); err != nil {
+		return nil, err
+	}
+	if len(trip.Delivery) > 0 && string(trip.Delivery) != "null" && trip.Status == "assigned" {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(route, &fields); err != nil {
+			return nil, err
+		}
+		if rawRoutes := fields["routes"]; len(rawRoutes) > 0 {
+			var routes []map[string]json.RawMessage
+			if err := json.Unmarshal(rawRoutes, &routes); err != nil {
+				return nil, err
+			}
+			for _, r := range routes {
+				delete(r, "geometry")
+				delete(r, "maneuvers")
+			}
+			fields["routes"], _ = json.Marshal(routes)
+		}
+		route, _ = json.Marshal(fields)
+		trip.PickupMetadata = nil
+		trip.DestinationMetadata = nil
+		trip.PickupNote = ""
+	}
 	trip.Route = route
 	if err := a.vehicleDB(ctx).QueryRow(ctx.Request.Context(), `SELECT (SELECT id::text FROM scheduled_rides WHERE trip_id=$1::uuid),(SELECT pickup_at FROM scheduled_rides WHERE trip_id=$1::uuid)`, trip.ID).Scan(&trip.ScheduledBookingID, &trip.ScheduledPickupAt); err != nil {
 		return nil, err
 	}
+	if err := a.vehicleDB(ctx).QueryRow(ctx.Request.Context(), `SELECT (SELECT expires_at FROM driver_assignments WHERE trip_id=$1::uuid AND driver_id=$2::uuid AND status='offered' ORDER BY attempt DESC LIMIT 1)`, trip.ID, driverID(ctx)).Scan(&trip.ExpiresAt); err != nil {
+		return nil, err
+	}
 	return &trip, nil
+}
+
+func (a *driverAPI) activeJobs(ctx *gin.Context) {
+	ctx.Header("Cache-Control", "no-store")
+	rows, err := a.vehicleDB(ctx).Query(ctx.Request.Context(), `SELECT id::text FROM trips WHERE assigned_driver_id=$1::uuid AND status IN('assigned','accepted','arrived','started') ORDER BY created_at,id`, driverID(ctx))
+	if err != nil {
+		driverError(ctx, 503, "jobs_unavailable", "Active jobs are unavailable")
+		return
+	}
+	ids := []string{}
+	for rows.Next() {
+		var id string
+		if err = rows.Scan(&id); err != nil {
+			break
+		}
+		ids = append(ids, id)
+	}
+	if err == nil {
+		err = rows.Err()
+	}
+	rows.Close()
+	if err != nil {
+		driverError(ctx, 503, "jobs_unavailable", "Active jobs are unavailable")
+		return
+	}
+	jobs := []*activeTripData{}
+	for _, id := range ids {
+		job, e := a.readActiveJob(ctx, id)
+		if errors.Is(e, pgx.ErrNoRows) {
+			continue
+		}
+		if e != nil {
+			driverError(ctx, 503, "jobs_unavailable", "Active jobs are unavailable")
+			return
+		}
+		jobs = append(jobs, job)
+	}
+	ctx.JSON(200, contracts.APIResponse{Data: jobs})
 }
 
 func (a *driverAPI) activeTrip(ctx *gin.Context) {
@@ -415,10 +490,10 @@ func (a *driverAPI) dashboard(ctx *gin.Context) {
 		return
 	}
 	var status string
-	var available, onlineRequested bool
+	var available, onlineRequested, eligibleHere bool
 	var latitude, longitude *float64
 	var locationUpdatedAt *time.Time
-	err = a.vehicleDB(ctx).QueryRow(ctx.Request.Context(), `SELECT status,available,online_requested,ST_Y(location::geometry),ST_X(location::geometry),last_seen_at FROM drivers WHERE id=$1::UUID`, driverID(ctx)).Scan(&status, &available, &onlineRequested, &latitude, &longitude, &locationUpdatedAt)
+	err = a.vehicleDB(ctx).QueryRow(ctx.Request.Context(), `SELECT status,available,online_requested,ST_Y(location::geometry),ST_X(location::geometry),last_seen_at,driver_online_eligible(id,online_market_code) FROM drivers WHERE id=$1::UUID`, driverID(ctx)).Scan(&status, &available, &onlineRequested, &latitude, &longitude, &locationUpdatedAt, &eligibleHere)
 	if errors.Is(err, pgx.ErrNoRows) {
 		status = "offline"
 		available = false
@@ -426,7 +501,7 @@ func (a *driverAPI) dashboard(ctx *gin.Context) {
 		driverError(ctx, http.StatusServiceUnavailable, "dashboard_unavailable", "Dashboard is unavailable")
 		return
 	}
-	if !state.EligibleToDrive && status != "on_trip" {
+	if !eligibleHere && status != "on_trip" {
 		status = "offline"
 		available = false
 	}
@@ -455,7 +530,7 @@ func (a *driverAPI) dashboard(ctx *gin.Context) {
 		driverError(ctx, http.StatusServiceUnavailable, "dashboard_unavailable", "Dashboard is unavailable")
 		return
 	}
-	ctx.JSON(http.StatusOK, contracts.APIResponse{Data: gin.H{"onboarding": state, "eligibleToDrive": state.EligibleToDrive, "availability": gin.H{"status": status, "available": available, "onlineRequested": onlineRequested}, "map": gin.H{"driverLocation": location}, "activeOffer": offer, "activeTrip": trip, "todayEarnings": earnings, "operatingBalance": operatingBalance}})
+	ctx.JSON(http.StatusOK, contracts.APIResponse{Data: gin.H{"onboarding": state, "eligibleToDrive": state.EligibleToDrive, "eligibleToDeliver": state.EligibleToDeliver, "eligibleToGoOnline": state.EligibleToGoOnline, "availability": gin.H{"status": status, "available": available, "onlineRequested": onlineRequested}, "map": gin.H{"driverLocation": location}, "activeOffer": offer, "activeTrip": trip, "todayEarnings": earnings, "operatingBalance": operatingBalance}})
 }
 
 func (a *driverAPI) availability(ctx *gin.Context) {
@@ -483,8 +558,17 @@ func (a *driverAPI) availability(ctx *gin.Context) {
 		return
 	}
 	if *body.Available && !state.EligibleToDrive {
-		driverError(ctx, http.StatusForbidden, "driver_not_eligible", "Complete all required items and obtain admin approval before going online")
-		return
+		// A saved declaration permits checking the delivery lane, never approval.
+		// Its market-specific approval is checked below and again by registration.
+		var declared bool
+		if err := a.vehicleDB(ctx).QueryRow(ctx.Request.Context(), `SELECT EXISTS(SELECT 1 FROM logistics_partner_profiles WHERE driver_id=$1::uuid AND purpose IN('packages','rides_and_packages'))`, driverID(ctx)).Scan(&declared); err != nil {
+			driverError(ctx, 503, "availability_unavailable", "Partner eligibility is unavailable")
+			return
+		}
+		if !declared {
+			driverError(ctx, http.StatusForbidden, "driver_not_eligible", "Complete all required items and obtain admin approval before going online")
+			return
+		}
 	}
 	if *body.Available {
 		present, err := a.driverSocketPresent(ctx)
@@ -515,6 +599,15 @@ func (a *driverAPI) availability(ctx *gin.Context) {
 			driverError(ctx, http.StatusConflict, "market_unavailable", "Unable to go online in this area right now")
 			return
 		}
+		var eligible bool
+		if err := a.vehicleDB(ctx).QueryRow(ctx.Request.Context(), `SELECT driver_online_eligible($1::uuid,$2)`, driverID(ctx), *market).Scan(&eligible); err != nil {
+			driverError(ctx, 503, "availability_unavailable", "Partner eligibility is unavailable")
+			return
+		}
+		if !eligible {
+			driverError(ctx, 403, "driver_not_eligible", "Obtain approval for your selected service before going online")
+			return
+		}
 		var policyCount int
 		var minimum, balance int64
 		err = a.vehicleDB(ctx).QueryRow(ctx.Request.Context(), `SELECT COUNT(*),COALESCE(MIN(minimum_kobo),0),
@@ -542,7 +635,7 @@ func (a *driverAPI) availability(ctx *gin.Context) {
 	defer client.Close()
 	if *body.Available {
 		var packageSlug string
-		if err := a.vehicleDB(ctx).QueryRow(ctx.Request.Context(), `SELECT c.slug FROM ride_categories c WHERE driver_category_eligible($1::UUID,c.slug) ORDER BY c.slug LIMIT 1`, driverID(ctx)).Scan(&packageSlug); err != nil || packageSlug == "" {
+		if err := a.vehicleDB(ctx).QueryRow(ctx.Request.Context(), `SELECT driver_online_package($1::uuid)`, driverID(ctx)).Scan(&packageSlug); err != nil {
 			driverError(ctx, http.StatusConflict, "package_required", "Vehicle package is required")
 			return
 		}

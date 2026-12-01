@@ -134,15 +134,26 @@ type heroesSettings struct {
 	OrdersBonusCount int   `json:"ordersBonusCount"`
 	ReviewHoursMin   int   `json:"reviewHoursMin"`
 	ReviewHoursMax   int   `json:"reviewHoursMax"`
+	// Game layer: XP points per event (missing means 0) and the daily goals.
+	XPValues map[string]int `json:"xpValues"`
+	GoalXP   map[string]int `json:"goalXp"`
 }
 
 func readHeroesSettings(ctx context.Context, q interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }) (heroesSettings, error) {
-	s := heroesSettings{AcceptingNew: true, LiveBonusKobo: 50000, OrdersBonusKobo: 50000, OrdersBonusCount: 5, ReviewHoursMin: 5, ReviewHoursMax: 48}
-	err := q.QueryRow(ctx, `SELECT accepting_new,live_bonus_kobo,orders_bonus_kobo,orders_bonus_count,review_hours_min,review_hours_max FROM heroes_settings WHERE id=1`).Scan(&s.AcceptingNew, &s.LiveBonusKobo, &s.OrdersBonusKobo, &s.OrdersBonusCount, &s.ReviewHoursMin, &s.ReviewHoursMax)
+	s := heroesSettings{AcceptingNew: true, LiveBonusKobo: 50000, OrdersBonusKobo: 50000, OrdersBonusCount: 5, ReviewHoursMin: 5, ReviewHoursMax: 48,
+		XPValues: map[string]int{"venue_listed": 10, "owner_claimed": 20, "venue_live": 100, "venue_orders": 150, "driver_signed_up": 20, "driver_first_online": 50}, GoalXP: map[string]int{"Easy": 20, "Steady": 50, "Hustle": 100}}
+	var xp, goals []byte
+	err := q.QueryRow(ctx, `SELECT accepting_new,live_bonus_kobo,orders_bonus_kobo,orders_bonus_count,review_hours_min,review_hours_max,xp_values,goal_xp FROM heroes_settings WHERE id=1`).Scan(&s.AcceptingNew, &s.LiveBonusKobo, &s.OrdersBonusKobo, &s.OrdersBonusCount, &s.ReviewHoursMin, &s.ReviewHoursMax, &xp, &goals)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return s, nil
+	}
+	if err == nil {
+		s.XPValues, s.GoalXP = map[string]int{}, map[string]int{}
+		if err = json.Unmarshal(xp, &s.XPValues); err == nil {
+			err = json.Unmarshal(goals, &s.GoalXP)
+		}
 	}
 	return s, err
 }
@@ -151,7 +162,8 @@ func validHeroesSettings(s heroesSettings) bool {
 	return s.LiveBonusKobo >= 0 && s.LiveBonusKobo <= 10000000 &&
 		s.OrdersBonusKobo >= 0 && s.OrdersBonusKobo <= 10000000 &&
 		s.OrdersBonusCount >= 1 && s.OrdersBonusCount <= 1000 &&
-		s.ReviewHoursMin >= 0 && s.ReviewHoursMax <= 720 && s.ReviewHoursMin <= s.ReviewHoursMax
+		s.ReviewHoursMin >= 0 && s.ReviewHoursMax <= 720 && s.ReviewHoursMin <= s.ReviewHoursMax &&
+		validHeroGameSettings(s.XPValues, s.GoalXP)
 }
 
 func (a *adminAPI) getHeroesSettings(c *gin.Context) {
@@ -165,12 +177,14 @@ func (a *adminAPI) getHeroesSettings(c *gin.Context) {
 
 func (a *adminAPI) saveHeroesSettings(c *gin.Context) {
 	var b struct {
-		AcceptingNew     *bool  `json:"acceptingNew"`
-		LiveBonusKobo    *int64 `json:"liveBonusKobo"`
-		OrdersBonusKobo  *int64 `json:"ordersBonusKobo"`
-		OrdersBonusCount *int   `json:"ordersBonusCount"`
-		ReviewHoursMin   *int   `json:"reviewHoursMin"`
-		ReviewHoursMax   *int   `json:"reviewHoursMax"`
+		AcceptingNew     *bool          `json:"acceptingNew"`
+		LiveBonusKobo    *int64         `json:"liveBonusKobo"`
+		OrdersBonusKobo  *int64         `json:"ordersBonusKobo"`
+		OrdersBonusCount *int           `json:"ordersBonusCount"`
+		ReviewHoursMin   *int           `json:"reviewHoursMin"`
+		ReviewHoursMax   *int           `json:"reviewHoursMax"`
+		XPValues         map[string]int `json:"xpValues"`
+		GoalXP           map[string]int `json:"goalXp"`
 	}
 	if c.ShouldBindJSON(&b) != nil {
 		driverError(c, 400, "invalid_settings", "Check the Heroes settings and try again")
@@ -207,14 +221,20 @@ func (a *adminAPI) saveHeroesSettings(c *gin.Context) {
 	if b.ReviewHoursMax != nil {
 		next.ReviewHoursMax = *b.ReviewHoursMax
 	}
+	if b.XPValues != nil {
+		next.XPValues = b.XPValues
+	}
+	if b.GoalXP != nil {
+		next.GoalXP = b.GoalXP
+	}
 	if !validHeroesSettings(next) {
-		driverError(c, 400, "invalid_settings", "Bonuses can be up to ₦100,000, the order count 1 to 1,000, and review hours 0 to 720 with the minimum not above the maximum")
+		driverError(c, 400, "invalid_settings", "Bonuses can be up to ₦100,000, the order count 1 to 1,000, and review hours 0 to 720 with the minimum not above the maximum, XP 0 to 1,000 per known event, and goals 1 to 10,000 XP for Easy, Steady and Hustle")
 		return
 	}
-	if _, err = tx.Exec(ctx, `INSERT INTO heroes_settings(id,accepting_new,live_bonus_kobo,orders_bonus_kobo,orders_bonus_count,review_hours_min,review_hours_max,updated_by,updated_at)VALUES(1,$1,$2,$3,$4,$5,$6,$7::uuid,now())
-ON CONFLICT(id)DO UPDATE SET accepting_new=EXCLUDED.accepting_new,live_bonus_kobo=EXCLUDED.live_bonus_kobo,orders_bonus_kobo=EXCLUDED.orders_bonus_kobo,orders_bonus_count=EXCLUDED.orders_bonus_count,review_hours_min=EXCLUDED.review_hours_min,review_hours_max=EXCLUDED.review_hours_max,updated_by=EXCLUDED.updated_by,updated_at=now()`,
-		next.AcceptingNew, next.LiveBonusKobo, next.OrdersBonusKobo, next.OrdersBonusCount, next.ReviewHoursMin, next.ReviewHoursMax, currentAdmin(c).ID); err == nil {
-		err = adminAudit(c, tx, "heroes.settings.updated", "", gin.H{"acceptingNew": next.AcceptingNew, "liveBonusKobo": next.LiveBonusKobo, "ordersBonusKobo": next.OrdersBonusKobo, "ordersBonusCount": next.OrdersBonusCount, "reviewHoursMin": next.ReviewHoursMin, "reviewHoursMax": next.ReviewHoursMax})
+	if _, err = tx.Exec(ctx, `INSERT INTO heroes_settings(id,accepting_new,live_bonus_kobo,orders_bonus_kobo,orders_bonus_count,review_hours_min,review_hours_max,xp_values,goal_xp,updated_by,updated_at)VALUES(1,$1,$2,$3,$4,$5,$6,$8,$9,$7::uuid,now())
+ON CONFLICT(id)DO UPDATE SET accepting_new=EXCLUDED.accepting_new,live_bonus_kobo=EXCLUDED.live_bonus_kobo,orders_bonus_kobo=EXCLUDED.orders_bonus_kobo,orders_bonus_count=EXCLUDED.orders_bonus_count,review_hours_min=EXCLUDED.review_hours_min,review_hours_max=EXCLUDED.review_hours_max,xp_values=EXCLUDED.xp_values,goal_xp=EXCLUDED.goal_xp,updated_by=EXCLUDED.updated_by,updated_at=now()`,
+		next.AcceptingNew, next.LiveBonusKobo, next.OrdersBonusKobo, next.OrdersBonusCount, next.ReviewHoursMin, next.ReviewHoursMax, currentAdmin(c).ID, next.XPValues, next.GoalXP); err == nil {
+		err = adminAudit(c, tx, "heroes.settings.updated", "", gin.H{"acceptingNew": next.AcceptingNew, "liveBonusKobo": next.LiveBonusKobo, "ordersBonusKobo": next.OrdersBonusKobo, "ordersBonusCount": next.OrdersBonusCount, "reviewHoursMin": next.ReviewHoursMin, "reviewHoursMax": next.ReviewHoursMax, "xpValues": next.XPValues, "goalXp": next.GoalXP})
 	}
 	if err == nil {
 		err = tx.Commit(ctx)

@@ -70,6 +70,11 @@ func registerHeroesRoutes(r *gin.Engine, pool *pgxpool.Pool) *heroesAPI {
 	g.POST("/bank-account", a.saveBank)
 	g.GET("/leaderboard", a.leaderboard)
 	g.GET("/program", a.program)
+	g.GET("/game", a.game)
+	g.GET("/zones", a.zones)
+	g.POST("/game/prefs", a.saveGamePrefs)
+	g.POST("/devices", a.registerDevice)
+	g.DELETE("/devices/:deviceID", a.removeDevice)
 	return a
 }
 func (a *heroesAPI) authenticate(c *gin.Context) {
@@ -86,6 +91,7 @@ func (a *heroesAPI) authenticate(c *gin.Context) {
 		return
 	}
 	c.Set("hero-id", id)
+	c.Set("hero-session", heroesHash(raw))
 	c.Next()
 }
 func (a *heroesAPI) session(c *gin.Context, id string) {

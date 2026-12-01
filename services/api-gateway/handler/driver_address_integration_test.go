@@ -54,6 +54,7 @@ func TestDriverTripAddresses(t *testing.T) {
 		c.Set("authenticated-user", gatewayauth.User{ID: id})
 	})
 	router.GET("/active", api.activeTrip)
+	router.GET("/jobs", api.activeJobs)
 	router.GET("/trips/:tripID", api.tripDetail)
 	for _, path := range []string{"/active", "/trips/" + trip} {
 		recorder := httptest.NewRecorder()
@@ -72,6 +73,24 @@ func TestDriverTripAddresses(t *testing.T) {
 		}
 		if body.Data.PickupMetadata["address"] != "Yaba, Lagos" || body.Data.DestinationMetadata["address"] != "Ikeja, Lagos" {
 			t.Fatalf("addresses omitted: %s", recorder.Body.String())
+		}
+	}
+
+	for _, outsider := range []bool{false, true} {
+		request := httptest.NewRequest("GET", "/jobs", nil)
+		if outsider {
+			request.Header.Set("X-Other", "true")
+		}
+		recorder := httptest.NewRecorder()
+		router.ServeHTTP(recorder, request)
+		var body struct {
+			Data []activeTripData `json:"data"`
+		}
+		if recorder.Code != 200 || json.Unmarshal(recorder.Body.Bytes(), &body) != nil {
+			t.Fatalf("jobs: %d %s", recorder.Code, recorder.Body.String())
+		}
+		if outsider && len(body.Data) != 0 || !outsider && (len(body.Data) != 1 || body.Data[0].ID != trip) {
+			t.Fatalf("job ownership: %s", recorder.Body.String())
 		}
 	}
 	request := httptest.NewRequest("GET", "/trips/"+trip, nil)

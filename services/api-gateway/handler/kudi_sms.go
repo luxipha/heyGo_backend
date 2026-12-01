@@ -143,3 +143,25 @@ func authEmailReady(ctx context.Context, pool *pgxpool.Pool, key []byte) (bool, 
 	}
 	return resend || (s.FallbackEnabled && smtp), nil
 }
+
+// configuredDeliverySMS reuses credentials and transport, with a distinct
+// provider-approved handover template instead of the sign-in template.
+type configuredDeliverySMS struct {
+	pool *pgxpool.Pool
+	key  []byte
+}
+
+func (s *configuredDeliverySMS) SendOTP(ctx context.Context, phone, code string) error {
+	settings, e := readSMSSettings(ctx, s.pool)
+	if e != nil || !settings.Enabled || !settings.configured() {
+		return fmt.Errorf("delivery SMS unavailable")
+	}
+	if e = s.pool.QueryRow(ctx, `SELECT template_code FROM delivery_sms_settings WHERE id=1`).Scan(&settings.TemplateCode); e != nil {
+		return fmt.Errorf("delivery SMS template unavailable")
+	}
+	token, e := openAdminValue(s.key, settings.Ciphertext, "heygo-kudi-api-key-v1")
+	if e != nil {
+		return e
+	}
+	return sendKudiOTP(ctx, kudiOTPEndpoint, &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, settings, token, phone, code)
+}

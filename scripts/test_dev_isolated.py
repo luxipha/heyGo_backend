@@ -30,4 +30,18 @@ class LocalStack(unittest.TestCase):
    with patch.object(m,'DEV',Path(d)),patch.object(m,'tool',side_effect=lambda n:n),patch.object(m,'listening',side_effect=lambda p:p in ports),patch.object(m,'run'),patch.object(m.subprocess,'run',return_value=subprocess.CompletedProcess([],0,stdout=b'1')),patch.object(m.subprocess,'Popen',side_effect=launch),patch.object(m.urllib.request,'urlopen'),patch.object(m,'http_status',return_value=True),patch.object(m.os,'execvpe',side_effect=AssertionError('Unexpected foreground execution')),patch.dict(os.environ,{'UNRELATED_CLOUD_SECRET':'fake'}):
     m.start(self.values())
    self.assertEqual(launched,m.SERVICES)
+class SubscriptionParity(unittest.TestCase):
+ """Local subscriptions must fail the way production's do: dead-letter after a few attempts, never retry forever."""
+ def terraform(self):return (Path(__file__).resolve().parents[1]/'infra/terraform/messaging.tf').read_text()
+ def test_local_settings_match_terraform(self):
+  import re
+  tf=self.terraform();s=m.subscription_settings('trip.cmd.arrive')
+  self.assertEqual(s['deadLetterPolicy']['maxDeliveryAttempts'],int(re.search(r'max_delivery_attempts\s*=\s*(\d+)',tf).group(1)))
+  self.assertEqual(s['retryPolicy']['minimumBackoff'],re.search(r'minimum_backoff\s*=\s*"([^"]+)"',tf).group(1))
+  self.assertEqual(s['retryPolicy']['maximumBackoff'],re.search(r'maximum_backoff\s*=\s*"([^"]+)"',tf).group(1))
+ def test_dead_letter_topic_follows_the_naming_terraform_uses(self):
+  self.assertIn('"${each.value}.dlq"',self.terraform())
+  s=m.subscription_settings('driver.cmd.trip_decline')
+  self.assertTrue(s['deadLetterPolicy']['deadLetterTopic'].endswith('/topics/driver.cmd.trip_decline.dlq'))
+  self.assertTrue(s['topic'].endswith('/topics/driver.cmd.trip_decline'))
 if __name__=='__main__':unittest.main()

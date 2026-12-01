@@ -135,6 +135,7 @@ func main() {
 		handler.StartSOSLocationPurge(ctx, pool)
 		handler.StartRefundJobs(ctx, pool)
 		handler.StartHeroStagePayoutJobs(ctx, pool)
+		handler.StartHeroGameJobs(ctx, pool)
 		handler.StartNotificationPushJobs(ctx, pool)
 		handler.StartDriverDocumentReminderJobs(ctx, pool)
 		handler.StartDriverRequirementReminderJobs(ctx, pool)
@@ -169,6 +170,11 @@ func main() {
 			}
 			if err := handler.RunPushBroadcastJobsOnce(r.Context(), pool, 100); err != nil {
 				logs.L().Warnw("Push broadcast queue failed", "error", err)
+				http.Error(w, "maintenance unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			if err := handler.RunHeroGameJobsOnce(r.Context(), pool); err != nil {
+				logs.L().Warnw("Heroes game maintenance failed", "error", err)
 				http.Error(w, "maintenance unavailable", http.StatusServiceUnavailable)
 				return
 			}

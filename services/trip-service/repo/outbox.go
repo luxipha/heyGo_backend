@@ -48,7 +48,7 @@ func enqueueTripEvent(ctx context.Context, tx pgx.Tx, trip *types.TripModel, top
 		}
 	}
 	var options []byte
-	if err := tx.QueryRow(ctx, `SELECT jsonb_build_object('pickupNote',t.pickup_note,'stops',t.stops,'routeRevision',t.route_revision,'scheduledBookingId',s.id,'scheduledPickupAt',s.pickup_at) FROM trips t LEFT JOIN scheduled_rides s ON s.trip_id=t.id WHERE t.id=$1::uuid`, trip.ID).Scan(&options); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT jsonb_build_object('delivery',delivery_metadata(t.id),'pickupNote',t.pickup_note,'stops',t.stops,'routeRevision',t.route_revision,'scheduledBookingId',s.id,'scheduledPickupAt',s.pickup_at) FROM trips t LEFT JOIN scheduled_rides s ON s.trip_id=t.id WHERE t.id=$1::uuid`, trip.ID).Scan(&options); err != nil {
 		return err
 	}
 	var root map[string]json.RawMessage

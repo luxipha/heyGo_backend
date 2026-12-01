@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	triprepo "github.com/luxipha/heyGo_backend/services/trip-service/repo"
 	triptypes "github.com/luxipha/heyGo_backend/services/trip-service/types"
+	"github.com/luxipha/heyGo_backend/shared/delivery"
 	"github.com/luxipha/heyGo_backend/shared/driverstate"
 	"github.com/luxipha/heyGo_backend/shared/messaging"
 	"github.com/luxipha/heyGo_backend/shared/scheduling"
@@ -23,6 +24,9 @@ import (
 func RunScheduledRidesOnce(ctx context.Context, pool *pgxpool.Pool, limit int) error {
 	if limit < 1 || limit > 100 {
 		limit = 100
+	}
+	if e := delivery.Maintain(ctx, pool, limit); e != nil {
+		return e
 	}
 	if e := scheduledRiderRemindersOnce(ctx, pool, limit); e != nil {
 		return e
@@ -185,7 +189,7 @@ func maintainScheduledRide(ctx context.Context, pool *pgxpool.Pool, id string) e
 		// Readiness isn't an exemption from fresh online/category/balance checks.
 		var viable bool
 		if driver != nil && ready != nil {
-			e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM drivers d JOIN driver_live_locations l ON l.driver_id=d.id WHERE d.id=$1::uuid AND scheduled_offer_eligible(d.id,$2::uuid) AND d.online_requested AND d.available AND d.status='available' AND l.recorded_at>=NOW()-INTERVAL '2 minutes' AND EXISTS(SELECT 1 FROM driver_socket_sessions ds WHERE ds.driver_id=d.id AND ds.expires_at>NOW()) AND NOT EXISTS(SELECT 1 FROM trips WHERE assigned_driver_id=d.id AND status IN('assigned','accepted','arrived','started')))`, *driver, id).Scan(&viable)
+			e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM drivers d JOIN driver_live_locations l ON l.driver_id=d.id WHERE d.id=$1::uuid AND scheduled_offer_eligible(d.id,$2::uuid) AND d.online_requested AND (d.available AND d.status='available' OR d.status='on_trip') AND driver_stack_allows(d.id,$2::uuid) AND l.recorded_at>=NOW()-INTERVAL '2 minutes' AND EXISTS(SELECT 1 FROM driver_socket_sessions ds WHERE ds.driver_id=d.id AND ds.expires_at>NOW()))`, *driver, id).Scan(&viable)
 			if e != nil {
 				return e
 			}

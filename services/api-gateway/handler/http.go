@@ -105,6 +105,7 @@ func NewHTTPHandler(bus *pubsub.Client, connMgr *messaging.ConnectionManager, au
 	registerRiderOffers(authenticated, pool)
 	registerFeatureInterest(authenticated, pool)
 	registerScheduledRoutes(authenticated, pool)
+	registerDeliveryRoutes(r, authenticated, pool, files, phoneAuth)
 	authenticated.GET("/auth/me", func(ctx *gin.Context) { currentUserHandler(ctx, pool) })
 	authenticated.POST("/auth/register", func(ctx *gin.Context) { registerRoleHandler(ctx, users) })
 	authenticated.GET("/driver/referral", func(ctx *gin.Context) { getDriverHeroReferral(ctx, pool) })
@@ -246,6 +247,8 @@ func currentUserHandler(ctx *gin.Context, pool *pgxpool.Pool) {
 			return
 		}
 		data["eligibleToDrive"] = state.EligibleToDrive
+		data["eligibleToDeliver"] = state.EligibleToDeliver
+		data["eligibleToGoOnline"] = state.EligibleToGoOnline
 	}
 	ctx.JSON(http.StatusOK, contracts.APIResponse{Data: data})
 }

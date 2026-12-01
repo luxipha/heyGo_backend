@@ -91,6 +91,20 @@ func TestHeroesPushDevicesAndDelivery(t *testing.T) {
 	if code := call("POST", "/heroes/devices", token, map[string]string{"id": device, "pushToken": "tok-2"}); code != 200 {
 		t.Fatalf("refresh: %d", code)
 	}
+	// Two registrations of one token at once (start-up refresh racing a tap) both succeed, one device remains.
+	codes := make(chan int, 2)
+	for range 2 {
+		go func() {
+			codes <- call("POST", "/heroes/devices", token, map[string]string{"id": uuid.NewString(), "pushToken": "tok-race"})
+		}()
+	}
+	if a, b := <-codes, <-codes; a != 200 || b != 200 || count(`SELECT count(*) FROM hero_devices WHERE push_token='tok-race'`) != 1 {
+		t.Fatalf("concurrent registration: %d %d", a, b)
+	}
+	exec(`DELETE FROM hero_devices WHERE push_token='tok-race'`)
+	if code := call("POST", "/heroes/devices", token, map[string]string{"id": device, "pushToken": "tok-2"}); code != 200 {
+		t.Fatalf("re-register: %d", code)
+	}
 	if devices(hero) != 1 || devices(other) != 0 || count(`SELECT count(*) FROM hero_devices WHERE push_token='tok-2' AND id=$1::uuid`, device) != 1 {
 		t.Fatalf("devices after moves: hero %d other %d", devices(hero), devices(other))
 	}

@@ -54,7 +54,7 @@ func TestHeroesGameXPLedgerAndDayWon(t *testing.T) {
 	}
 	// heroes_settings is a shared row: put it back for the other tests.
 	t.Cleanup(func() {
-		_, _ = pool.Exec(context.Background(), `UPDATE heroes_settings SET xp_values='{}',goal_xp='{"Easy":20,"Steady":50,"Hustle":100}' WHERE id=1`)
+		_, _ = pool.Exec(context.Background(), `UPDATE heroes_settings SET xp_values=DEFAULT,goal_xp=DEFAULT WHERE id=1`)
 	})
 
 	hero, other, driver, staff := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
@@ -103,7 +103,16 @@ func TestHeroesGameXPLedgerAndDayWon(t *testing.T) {
 		t.Fatalf("unauthenticated game: %d", code)
 	}
 
-	// An event before Admin sets values is recorded at 0 and never back-paid later.
+	// Starting values ship with the migration, so the Game works before Admin tunes them.
+	var shipped map[string]int
+	if err = pool.QueryRow(ctx, `UPDATE heroes_settings SET xp_values=DEFAULT WHERE id=1 RETURNING xp_values`).Scan(&shipped); err != nil {
+		t.Fatal(err)
+	}
+	if len(shipped) != 6 || shipped["venue_live"] != 100 || shipped["driver_first_online"] != 50 || !validHeroGameSettings(shipped, map[string]int{"Easy": 20, "Steady": 50, "Hustle": 100}) {
+		t.Fatalf("shipped XP values: %v", shipped)
+	}
+	// An event while every value is unset is recorded at 0 and never back-paid later.
+	exec(`UPDATE heroes_settings SET xp_values='{}' WHERE id=1`)
 	early := uuid.NewString()
 	exec(`INSERT INTO hero_venue_submissions(id,hero_id,partner_submission_id,venue_name)VALUES($1::uuid,$2::uuid,$1,'Early Kitchen')`, early, hero)
 	g := game(token)

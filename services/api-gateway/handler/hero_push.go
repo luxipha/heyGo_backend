@@ -178,6 +178,8 @@ due AS (
   COALESCE((SELECT sum(points) FROM hero_xp_ledger l WHERE l.hero_id=p.hero_id AND (l.occurred_at AT TIME ZONE 'Africa/Lagos')::date=n.today),0)::int AS xp
  FROM hero_game_prefs p CROSS JOIN now_lagos n CROSS JOIN heroes_settings s
  WHERE s.id=1 AND p.onboarded AND hero_notification_allowed(p.hero_id,'goal_reminder')
+  -- No reminder while Admin hasn't set any XP value: the goal could not be reached.
+  AND EXISTS(SELECT 1 FROM jsonb_each_text(s.xp_values) x WHERE x.value::int>0)
   AND n.t>=CASE p.reminder_time WHEN '12 pm' THEN time '12:00' WHEN '4 pm' THEN time '16:00' ELSE time '18:00' END
   AND n.t<time '22:00'
   AND NOT EXISTS(SELECT 1 FROM hero_days_won w WHERE w.hero_id=p.hero_id AND w.day=n.today)

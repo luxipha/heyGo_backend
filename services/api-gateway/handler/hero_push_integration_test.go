@@ -169,6 +169,14 @@ func TestHeroesPushDevicesAndDelivery(t *testing.T) {
 	lagos, _ := time.LoadLocation("Africa/Lagos")
 	now := time.Now().In(lagos)
 	at := func(h int) time.Time { return time.Date(now.Year(), now.Month(), now.Day(), h, 0, 0, 0, lagos) }
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `UPDATE heroes_settings SET xp_values=DEFAULT WHERE id=1`)
+	})
+	exec(`UPDATE heroes_settings SET xp_values='{}' WHERE id=1`)
+	if err = queueHeroGoalReminders(ctx, pool, at(19)); err != nil || notes("goal_reminder") != 0 {
+		t.Fatalf("reminder sent with no XP values set: %v %d", err, notes("goal_reminder"))
+	}
+	exec(`UPDATE heroes_settings SET xp_values='{"venue_listed":10}' WHERE id=1`)
 	if err = queueHeroGoalReminders(ctx, pool, at(17)); err != nil || notes("goal_reminder") != 0 {
 		t.Fatalf("reminder before 6 pm: %v %d", err, notes("goal_reminder"))
 	}

@@ -26,8 +26,10 @@ CREATE TRIGGER hero_venue_stage_record AFTER INSERT OR UPDATE OF stage ON hero_v
 INSERT INTO hero_venue_stage_history(submission_id,from_stage,to_stage,changed_at)
  SELECT id,NULL,stage,updated_at FROM hero_venue_submissions;
 
--- Points per event (Admin setting). Missing keys mean 0.
-ALTER TABLE heroes_settings ADD COLUMN xp_values JSONB NOT NULL DEFAULT '{}'
+-- Points per event (Admin setting). Missing keys mean 0. Ships with starting values
+-- (heroes/doc/xp-mechanics.md) so the Game works before Admin tunes them.
+ALTER TABLE heroes_settings ADD COLUMN xp_values JSONB NOT NULL
+ DEFAULT '{"venue_listed":10,"owner_claimed":20,"venue_live":100,"venue_orders":150,"driver_signed_up":20,"driver_first_online":50}'
  CHECK(jsonb_typeof(xp_values)='object');
 -- Daily goals from the design (Easy, Steady, Hustle).
 ALTER TABLE heroes_settings ADD COLUMN goal_xp JSONB NOT NULL DEFAULT '{"Easy":20,"Steady":50,"Hustle":100}'

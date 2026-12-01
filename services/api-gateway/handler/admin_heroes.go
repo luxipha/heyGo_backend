@@ -143,7 +143,7 @@ func readHeroesSettings(ctx context.Context, q interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }) (heroesSettings, error) {
 	s := heroesSettings{AcceptingNew: true, LiveBonusKobo: 50000, OrdersBonusKobo: 50000, OrdersBonusCount: 5, ReviewHoursMin: 5, ReviewHoursMax: 48,
-		XPValues: map[string]int{}, GoalXP: map[string]int{"Easy": 20, "Steady": 50, "Hustle": 100}}
+		XPValues: map[string]int{"venue_listed": 10, "owner_claimed": 20, "venue_live": 100, "venue_orders": 150, "driver_signed_up": 20, "driver_first_online": 50}, GoalXP: map[string]int{"Easy": 20, "Steady": 50, "Hustle": 100}}
 	var xp, goals []byte
 	err := q.QueryRow(ctx, `SELECT accepting_new,live_bonus_kobo,orders_bonus_kobo,orders_bonus_count,review_hours_min,review_hours_max,xp_values,goal_xp FROM heroes_settings WHERE id=1`).Scan(&s.AcceptingNew, &s.LiveBonusKobo, &s.OrdersBonusKobo, &s.OrdersBonusCount, &s.ReviewHoursMin, &s.ReviewHoursMax, &xp, &goals)
 	if errors.Is(err, pgx.ErrNoRows) {

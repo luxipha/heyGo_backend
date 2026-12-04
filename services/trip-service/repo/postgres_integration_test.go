@@ -51,6 +51,9 @@ func TestPostgresTripRepositoryPersistsFareAndTrip(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if _, err := pool.Exec(ctx, `INSERT INTO rider_profiles(rider_id,display_name) VALUES($1::uuid,'Test Rider')`, riderID); err != nil {
+		t.Fatal(err)
+	}
 	classificationCode := "LAGOS_" + tripID[:8]
 	for _, zone := range []struct{ id, kind, code string }{{marketID, "market", classificationCode}, {regionID, "region", classificationCode}} {
 		if _, err := pool.Exec(ctx, `INSERT INTO trip_geofences(id,kind,code,name,version,boundary,status,effective_from,created_by,approved_by,approved_at)
@@ -82,7 +85,6 @@ func TestPostgresTripRepositoryPersistsFareAndTrip(t *testing.T) {
 	for _, change := range []string{
 		"email_verified=FALSE,phone_verified_at=NULL",
 		"email=$2,email_verified=TRUE,phone_verified_at=NULL",
-		"email_verified=FALSE,phone_verified_at=NOW()",
 		"email='',email_verified=TRUE,phone_e164='invalid',phone_verified_at=NOW()",
 	} {
 		args := []any{riderID}
@@ -99,6 +101,20 @@ func TestPostgresTripRepositoryPersistsFareAndTrip(t *testing.T) {
 	if _, e := pool.Exec(ctx, `UPDATE users SET email=$2,email_verified=TRUE,phone_e164=$3,phone_verified_at=NOW() WHERE id=$1::uuid`, riderID, riderID+"@example.test", riderPhone); e != nil {
 		t.Fatal(e)
 	}
+	// A verified phone can book with a name even without a verified email.
+	if _, e := pool.Exec(ctx, `UPDATE users SET email_verified=FALSE WHERE id=$1::uuid`, riderID); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := pool.Exec(ctx, `DELETE FROM rider_profiles WHERE rider_id=$1::uuid`, riderID); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := repository.Create(ctx, &triptypes.TripModel{ID: uuid.NewString(), RiderID: riderID, Status: "pending", RideFare: fare}); !errors.Is(e, ErrRiderContactUnverified) {
+		t.Fatalf("missing name must block booking: %v", e)
+	}
+	if _, e := pool.Exec(ctx, `INSERT INTO rider_profiles(rider_id,display_name)VALUES($1::uuid,'Test Rider')`, riderID); e != nil {
+		t.Fatal(e)
+	}
+
 	created, err := repository.Create(ctx, &triptypes.TripModel{ID: tripID, RiderID: riderID, Status: "pending", RideFare: fare})
 	if err != nil {
 		t.Fatalf("create trip: %v", err)
@@ -212,5 +228,41 @@ func TestPostgresTripRepositoryPersistsFareAndTrip(t *testing.T) {
 	}
 	if successes != 1 || conflicts != 1 {
 		t.Fatalf("concurrent requests: %d successes %d conflicts", successes, conflicts)
+	}
+	// Completed transport never blocks another trip while a driver leaves payment pending.
+	var finishedID string
+	if e := pool.QueryRow(ctx, `UPDATE trips SET status='completed',completed_at=now() WHERE rider_id=$1::uuid AND status='pending' RETURNING id::text`, riderID).Scan(&finishedID); e != nil {
+		t.Fatal(e)
+	}
+	paymentDriver := uuid.NewString()
+	if _, e := pool.Exec(ctx, `INSERT INTO users(id,roles)VALUES($1::uuid,ARRAY['driver'])`, paymentDriver); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := pool.Exec(ctx, `INSERT INTO trip_settlements(trip_id,driver_id,rider_id,expected_amount_kobo,status)VALUES($1::uuid,$2::uuid,$3::uuid,2500,'pending')`, finishedID, paymentDriver, riderID); e != nil {
+		t.Fatal(e)
+	}
+	for _, state := range []string{"pending", "disputed"} {
+		if _, e := pool.Exec(ctx, `UPDATE trip_settlements SET status=$2,resolved_at=CASE WHEN $2='pending' THEN NULL ELSE now() END WHERE trip_id=$1::uuid`, finishedID, state); e != nil {
+			t.Fatal(e)
+		}
+		next, e := repository.Create(ctx, &triptypes.TripModel{ID: uuid.NewString(), RiderID: riderID, Status: "pending", RideFare: newFare()})
+		if e != nil {
+			t.Fatalf("%s settlement blocked next ride: %v", state, e)
+		}
+		if _, _, e := repository.Cancel(ctx, next.ID, riderID, "Test completed"); e != nil {
+			t.Fatal(e)
+		}
+	}
+
+	// A package in transit has its own recovery and never blocks a ride.
+	packageFare, packageTrip := uuid.NewString(), uuid.NewString()
+	if _, e := pool.Exec(ctx, `INSERT INTO ride_fares(id,rider_id,package_slug,total_fare_minor,route,expires_at) VALUES($1::uuid,$2::uuid,'logistics',2500,'{}'::jsonb,now()+interval '1 hour')`, packageFare, riderID); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := pool.Exec(ctx, `INSERT INTO trips(id,rider_id,ride_fare_id,status) VALUES($1::uuid,$2::uuid,$3::uuid,'started')`, packageTrip, riderID, packageFare); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := repository.Create(ctx, &triptypes.TripModel{ID: uuid.NewString(), RiderID: riderID, Status: "pending", RideFare: newFare()}); e != nil {
+		t.Fatalf("package delivery blocked a ride: %v", e)
 	}
 }

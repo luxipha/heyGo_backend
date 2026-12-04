@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/luxipha/heyGo_backend/shared/commission"
 	"time"
 )
 
@@ -62,20 +63,20 @@ func (s *Service) AvailableScheduled(ctx context.Context, actor, route string) (
 	if uuid.Validate(route) != nil {
 		return nil, fail(400, "invalid_route_id")
 	}
-	rows, e := s.Pool.Query(ctx, `SELECT j.trip_id::text,q.fare_kobo,q.draft->>'size',q.draft->>'weightGrams',j.pickup_at,j.version+t.version FROM delivery_jobs j JOIN trips t ON t.id=j.trip_id JOIN delivery_quotes q ON q.id=j.quote_id WHERE $1::text IS NULL AND j.stage='scheduled' AND j.claimed_driver_id IS NULL AND j.claim_by>now() AND t.rider_id<>$2::uuid AND logistics_capacity_candidate($2::uuid,t.id) AND `+compatibleRouteSQL+` ORDER BY j.pickup_at LIMIT 50`, nil, actor, route)
+	rows, e := s.Pool.Query(ctx, `SELECT j.trip_id::text,q.fare_kobo,j.payment_method,COALESCE((delivery_metadata(j.trip_id)->>'commissionKobo')::bigint,0),q.draft->>'size',q.draft->>'weightGrams',j.pickup_at,j.version+t.version FROM delivery_jobs j JOIN trips t ON t.id=j.trip_id JOIN delivery_quotes q ON q.id=j.quote_id WHERE $1::text IS NULL AND j.stage='scheduled' AND j.claimed_driver_id IS NULL AND j.claim_by>now() AND t.rider_id<>$2::uuid AND driver_balance_eligible($2::uuid,t.market_code) AND logistics_capacity_candidate($2::uuid,t.id) AND `+compatibleRouteSQL+` ORDER BY j.pickup_at LIMIT 50`, nil, actor, route)
 	if e != nil {
 		return nil, e
 	}
 	defer rows.Close()
 	out := []map[string]any{}
 	for rows.Next() {
-		var id, size, weight string
-		var fare, revision int64
+		var id, size, weight, method string
+		var fare, revision, fee int64
 		var at time.Time
-		if e = rows.Scan(&id, &fare, &size, &weight, &at, &revision); e != nil {
+		if e = rows.Scan(&id, &fare, &method, &fee, &size, &weight, &at, &revision); e != nil {
 			return nil, e
 		}
-		out = append(out, map[string]any{"id": id, "fareKobo": fare, "size": size, "weightGrams": weight, "pickupAt": at, "revision": revision})
+		out = append(out, map[string]any{"id": id, "fareKobo": fare, "paymentMethod": method, "commissionKobo": fee, "size": size, "weightGrams": weight, "pickupAt": at, "revision": revision})
 	}
 	return out, rows.Err()
 }
@@ -122,6 +123,9 @@ func (s *Service) Claim(ctx context.Context, actor, id, route string, revision i
 	}
 	if !ready {
 		return fail(409, "delivery_route_or_capacity_unavailable")
+	}
+	if e = commission.ReserveDelivery(ctx, tx, id, actor); e != nil {
+		return e
 	}
 	if _, e = tx.Exec(ctx, `UPDATE delivery_jobs SET claimed_driver_id=$2::uuid,claimed_route_id=$3::uuid,version=version+1,updated_at=now() WHERE trip_id=$1::uuid`, id, actor, route); e != nil {
 		return e

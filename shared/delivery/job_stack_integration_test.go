@@ -23,7 +23,7 @@ func TestDeliveryJobStackKeepsOtherAssignments(t *testing.T) {
 	}
 	approver := uuid.NewString()
 	exec(`INSERT INTO admin_users(id,username,password_hash)VALUES($1::uuid,$1,'test')`, approver)
-	exec(`INSERT INTO operating_balance_policies(id,market_code,version,minimum_kobo,warning_kobo,allow_negative,maximum_negative_kobo,status,effective_from,created_by,approved_by,approved_at)VALUES($1::uuid,$2,1,0,0,false,0,'approved',now()-INTERVAL '1 day',$3::uuid,$4::uuid,now())`, uuid.NewString(), f.market, f.admin, approver)
+	exec(`INSERT INTO operating_balance_policies(id,market_code,version,minimum_kobo,warning_kobo,allow_negative,maximum_negative_kobo,status,effective_from,created_by,approved_by,approved_at)VALUES($1::uuid,$2,1,0,0,false,0,'approved',now()-INTERVAL '1 day',$3::uuid,$4::uuid,now()) ON CONFLICT(market_code,version) DO NOTHING`, uuid.NewString(), f.market, f.admin, approver)
 	exec(`INSERT INTO driver_live_locations(driver_id,location)VALUES($1::uuid,ST_SetSRID(ST_MakePoint(124.5,15.5),4326)::geography)`, f.driver)
 	exec(`INSERT INTO driver_socket_sessions(driver_id,session_id,expires_at)VALUES($1::uuid,$2::uuid,now()+INTERVAL '1 hour')`, f.driver, uuid.NewString())
 	exec(`UPDATE drivers SET available=true,status='available',online_requested=true,online_market_code=$2,location=ST_SetSRID(ST_MakePoint(124.5,15.5),4326)::geography WHERE id=$1::uuid`, f.driver, f.market)

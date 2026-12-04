@@ -80,7 +80,7 @@ func TestRiderHistoryReceiptRatingAndCommandRecovery(t *testing.T) {
 		t.Fatal("malformed feedback cursor accepted")
 	}
 
-	exec(`UPDATE users SET consumer_trust_score=610,consumer_trust_status='limited',trust_score_updated_at=NOW(),trust_score_policy_version='v2' WHERE id=$1::UUID`, rider)
+	exec(`UPDATE users SET consumer_trust_score=610,consumer_trust_status='limited',trust_score_updated_at=NOW(),consumer_trust_policy_version='v2' WHERE id=$1::UUID`, rider)
 	exec(`UPDATE users SET consumer_trust_score=consumer_trust_score WHERE id=$1::UUID`, rider)
 	if w := profileCall(rider, "/rider/profile/trust-history", read.profileTrustHistory); w.Code != 200 || !strings.Contains(w.Body.String(), `"score":610`) || !strings.Contains(w.Body.String(), `"completeCalculationHistory":false`) {
 		t.Fatalf("trust history: %s", w.Body.String())
@@ -112,10 +112,22 @@ func TestRiderHistoryReceiptRatingAndCommandRecovery(t *testing.T) {
 	if w := call(other, completed, "", "", read.receipt); w.Code != 404 {
 		t.Fatalf("foreign receipt: %s", w.Body.String())
 	}
+	var reference string
+	if err := pool.QueryRow(ctx, `SELECT booking_reference FROM trips WHERE id=$1::uuid`, completed).Scan(&reference); err != nil || len(reference) != 8 {
+		t.Fatalf("booking reference %q: %v", reference, err)
+	}
 	for _, state := range []string{"pending", "disputed", "confirmed"} {
 		exec(`UPDATE trip_settlements SET status=$2,resolved_at=CASE WHEN $2='pending' THEN NULL ELSE NOW() END WHERE trip_id=$1::UUID`, completed, state)
+		updates := profileCall(rider, "/rider/trips?settlement=unresolved", read.history)
+		if updates.Code != 200 || strings.Contains(updates.Body.String(), completed) != (state != "confirmed") {
+			t.Fatalf("payment updates state=%s: %s", state, updates.Body.String())
+		}
+		foreign := profileCall(other, "/rider/trips?settlement=unresolved", read.history)
+		if foreign.Code != 200 || strings.Contains(foreign.Body.String(), completed) {
+			t.Fatal("foreign pending payment exposed", foreign.Body.String())
+		}
 		w := call(rider, completed, "", "", read.receipt)
-		if w.Code != 200 || !strings.Contains(w.Body.String(), `"reference":"trip:`+completed+`"`) || !strings.Contains(w.Body.String(), `"providerVerified":false`) || !strings.Contains(w.Body.String(), `"status":"`+state+`"`) {
+		if w.Code != 200 || !strings.Contains(w.Body.String(), `"reference":"`+reference+`"`) || !strings.Contains(w.Body.String(), `"providerVerified":false`) || !strings.Contains(w.Body.String(), `"status":"`+state+`"`) {
 			t.Fatalf("receipt=%s", w.Body.String())
 		}
 	}

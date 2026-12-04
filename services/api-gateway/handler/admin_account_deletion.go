@@ -192,6 +192,7 @@ func queueDriverDeletionFiles(ctx *gin.Context, tx pgx.Tx, requestID, driverID s
 	_, err := tx.Exec(ctx.Request.Context(), `INSERT INTO driver_account_deletion_files(request_id,storage_key)
 		SELECT $1::UUID,storage_key FROM (
 			SELECT storage_key FROM driver_documents_records WHERE driver_id=$2::UUID
+            UNION SELECT storage_key FROM support_uploads WHERE owner_id=$2::UUID AND use_case='rider_profile_photo'
 			UNION SELECT storage_key FROM driver_document_uploads_records WHERE driver_id=$2::UUID
 			UNION SELECT storage_key FROM driver_vehicle_photos_records WHERE driver_id=$2::uuid
             UNION SELECT storage_key FROM vehicle_photo_uploads_records WHERE driver_id=$2::uuid
@@ -227,7 +228,7 @@ func anonymizeDriverAccount(ctx *gin.Context, tx pgx.Tx, requestID, driverID str
 		args  []any
 	}{
 		{`UPDATE users SET active=FALSE,deactivated_at=NOW(),phone_e164=NULL,phone_verified_at=NULL,email=NULL,email_verified=FALSE,casper_id_user_id='deleted:'||id::TEXT,human_id='deleted-'||id::TEXT,
-			roles='{}'::TEXT[],verified=FALSE,nin_verified=FALSE,kyc_tier=NULL,provider_trust_score=NULL,consumer_trust_score=NULL,provider_trust_status=NULL,consumer_trust_status=NULL,trust_score_updated_at=NULL,trust_score_policy_version=NULL,updated_at=NOW() WHERE id=$1::UUID AND active=TRUE`, []any{driverID}},
+			roles='{}'::TEXT[],verified=FALSE,nin_verified=FALSE,kyc_tier=NULL,provider_trust_score=NULL,consumer_trust_score=NULL,provider_trust_status=NULL,consumer_trust_status=NULL,trust_score_updated_at=NULL,trust_score_policy_version=NULL,consumer_trust_policy_version=NULL,updated_at=NOW() WHERE id=$1::UUID AND active=TRUE`, []any{driverID}},
 		{`UPDATE driver_profiles SET display_name='Deleted Driver',photo_url='',admin_reason='',updated_at=NOW() WHERE driver_id=$1::UUID`, []any{driverID}},
 		{`UPDATE driver_vehicle_records SET findings='{}'::jsonb,condition_notes='',vin='',working_ac=NULL,passenger_seats=NULL,catalogue_model_id=NULL,package_slug='',make='',model='',model_year=NULL,color='',plate='',review_reason='',review_status='pending',updated_at=NOW() WHERE driver_id=$1::UUID`, []any{driverID}},
 		{`UPDATE drivers SET name='Deleted Driver',profile_pic='',car_plate='',package_slug='',status='offline',available=FALSE,online_requested=FALSE,location=NULL,online_market_code=NULL,updated_at=NOW() WHERE id=$1::UUID`, []any{driverID}},
@@ -242,6 +243,7 @@ func anonymizeDriverAccount(ctx *gin.Context, tx pgx.Tx, requestID, driverID str
 		{`DELETE FROM rider_saved_places WHERE rider_id=$1::UUID`, []any{driverID}},
 		{`DELETE FROM rider_trusted_contacts WHERE rider_id=$1::UUID`, []any{driverID}},
 		{`DELETE FROM rider_preferences WHERE rider_id=$1::UUID`, []any{driverID}},
+		{`DELETE FROM rider_profile_photos WHERE rider_id=$1::UUID`, []any{driverID}},
 		{`DELETE FROM rider_profiles WHERE rider_id=$1::UUID`, []any{driverID}},
 		{`DELETE FROM rider_contact_challenges WHERE rider_id=$1::UUID`, []any{driverID}},
 		{`DELETE FROM rider_notification_preferences WHERE rider_id=$1::UUID`, []any{driverID}},

@@ -1,0 +1,488 @@
+/* Shared Rider brand tokens: heygo_tokens.dart. Night custody panels retain
+   their fixed contrast pair; page and raised surfaces follow the theme. */
+@font-face {
+  font-family: Outfit;
+  src: url("/delivery-web/assets/fonts/Outfit-Bold.ttf") format("truetype");
+  font-weight: 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: Figtree;
+  src: url("/delivery-web/assets/fonts/Figtree-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: Figtree;
+  src: url("/delivery-web/assets/fonts/Figtree-SemiBold.ttf") format("truetype");
+  font-weight: 600;
+  font-display: swap;
+}
+:root {
+  --green: #007a43;
+  --green-deep: #005c32;
+  --green-soft: #e2f2e8;
+  --on-green: #fff;
+  --yellow: #ffc629;
+  --on-yellow: #0b1d14;
+  --night: #0b1d14;
+  --code-green: #3dd68c;
+  --ink: #0b1d14;
+  --muted: #4a5a51;
+  --surface: #f7f5ee;
+  --raised: #fff;
+  --line: #dad9cf;
+  --danger: #c4321f;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --green: #3dd68c;
+    --green-deep: #2bb673;
+    --green-soft: #14301f;
+    --on-green: #0b1d14;
+    --ink: #eef2ec;
+    --muted: #a7b5ac;
+    --surface: #0f1712;
+    --raised: #18231d;
+    --line: #64756b;
+    --danger: #ff8a78;
+  }
+}
+* {
+  box-sizing: border-box;
+}
+[hidden] {
+  display: none !important;
+}
+body {
+  margin: 0;
+  background: var(--surface);
+  color: var(--ink);
+  font:
+    400 16px/1.45 Figtree,
+    system-ui,
+    sans-serif;
+}
+main {
+  max-width: 440px;
+  margin: 0 auto;
+  padding: 24px 16px 40px;
+}
+h1,
+h2,
+p {
+  margin: 0;
+}
+h1,
+h2 {
+  font-family: Outfit, system-ui, sans-serif;
+  font-weight: 700;
+}
+h1 {
+  font-size: 28px;
+  line-height: 1.18;
+  letter-spacing: -0.5px;
+}
+h2 {
+  font-size: 24px;
+  line-height: 1.25;
+}
+p {
+  line-height: 1.45;
+}
+button,
+input,
+textarea,
+select {
+  font: inherit;
+}
+button,
+a,
+input,
+textarea,
+select {
+  -webkit-tap-highlight-color: transparent;
+}
+button,
+a {
+  touch-action: manipulation;
+}
+button {
+  cursor: pointer;
+}
+button:disabled {
+  cursor: wait;
+  opacity: 0.55;
+}
+a {
+  color: var(--green);
+}
+.brand {
+  display: inline-block;
+  font: 700 24px Outfit;
+  margin-bottom: 24px;
+  text-decoration: none;
+}
+.card {
+  background: var(--raised);
+  padding: 20px;
+  border-radius: 24px;
+}
+.card p {
+  margin-top: 12px;
+}
+.button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 50px;
+  padding: 12px 20px;
+  border-radius: 18px;
+  font-weight: 600;
+  text-decoration: none;
+  border: 0;
+  text-align: center;
+}
+.primary {
+  background: var(--green);
+  color: var(--on-green);
+}
+.secondary {
+  background: transparent;
+  color: var(--ink);
+  border: 1px solid var(--muted);
+  width: 100%;
+}
+.yellow {
+  background: var(--yellow);
+  color: var(--on-yellow);
+  border-radius: 999px;
+  display: inline-flex;
+  font-size: 18px;
+}
+.text-button {
+  border: 0;
+  background: transparent;
+  padding: 12px 8px;
+  color: var(--green);
+  min-height: 44px;
+  font-weight: 600;
+}
+.underlined {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.greeting {
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.map {
+  height: 168px;
+  margin: 20px 0 16px;
+  border-radius: 24px;
+  background: var(--green-soft);
+  overflow: hidden;
+  position: relative;
+  isolation: isolate;
+}
+.tiles {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+.tiles img {
+  position: absolute;
+  width: 256px;
+  height: 256px;
+  max-width: none;
+}
+.map svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.attribution {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  padding: 1px 5px;
+  background: #fff;
+  color: #0b1d14;
+  font:
+    10px/1.4 Figtree,
+    sans-serif;
+}
+.map-unavailable {
+  position: absolute;
+  inset: 0;
+  background: var(--green-soft);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  text-align: center;
+  font-size: 14px;
+}
+.code-card {
+  background: var(--night);
+  color: #fff;
+  padding: 16px;
+  border-radius: 24px 24px 24px 4px;
+  margin-top: 20px;
+}
+.code-card h2 {
+  font:
+    600 13px/1.3 Figtree,
+    sans-serif;
+  color: var(--yellow);
+  letter-spacing: 0.5px;
+}
+.digits {
+  display: flex;
+  gap: 8px;
+  margin: 12px 0;
+}
+.digit {
+  flex: 1;
+  min-width: 0;
+  padding: 12px 0;
+  border-radius: 16px;
+  background: #ffffff14;
+  color: var(--code-green);
+  font:
+    700 32px/1.1 Outfit,
+    sans-serif;
+  text-align: center;
+}
+.code-card p {
+  color: #ffffffe0;
+  font-size: 16px;
+}
+.code-actions {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 0 8px;
+  margin: 4px 0 12px;
+}
+.code-actions button {
+  font-size: 13px;
+  padding-inline: 4px;
+}
+.rider-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px;
+  margin: 16px 0;
+}
+.avatar {
+  width: 44px;
+  height: 44px;
+  flex: none;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: #005c32;
+  color: white;
+  font-weight: 600;
+  font-size: 20px;
+}
+.rider-details {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  line-height: 1.3;
+}
+.rider-details strong {
+  font-size: 16px;
+}
+.rider-details span {
+  color: var(--muted);
+  font-size: 14px;
+}
+.call {
+  border: 0;
+  border-radius: 50%;
+  width: 44px;
+  height: 44px;
+  flex: none;
+  background: var(--green-soft);
+  color: var(--green);
+  display: grid;
+  place-items: center;
+}
+.call svg {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linejoin: round;
+}
+.received {
+  display: block;
+  margin: 16px auto 0;
+  text-align: center;
+}
+.confirmation {
+  background: #007a43;
+  color: white;
+  border-radius: 24px 40px 40px 4px;
+  padding: 20px;
+}
+.confirmation h1 {
+  font-size: 30px;
+  margin: 12px 0 8px;
+}
+.confirmation p {
+  color: #ffffffe6;
+}
+.check {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: white;
+  color: #007a43;
+  display: grid;
+  place-items: center;
+  font: 700 30px Outfit;
+}
+.rating-card {
+  margin-top: 16px;
+  text-align: center;
+}
+.rating-card h2 {
+  font-size: 24px;
+}
+.stars {
+  display: flex;
+  justify-content: space-evenly;
+  margin: 20px 0 12px;
+}
+.stars button {
+  border: 0;
+  background: transparent;
+  padding: 6px;
+  min-width: 44px;
+  min-height: 44px;
+  color: var(--muted);
+}
+.stars button.selected {
+  color: var(--yellow);
+}
+.stars svg {
+  width: 30px;
+  height: 30px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linejoin: round;
+}
+.stars .selected svg {
+  fill: var(--yellow);
+  stroke: #b78b00;
+}
+.promo {
+  background: #005c32;
+  color: white;
+  border-radius: 24px;
+  margin-top: 16px;
+  padding: 20px;
+}
+.promo p {
+  margin: 8px 0 16px;
+}
+.message {
+  position: sticky;
+  top: 8px;
+  z-index: 5;
+  padding: 12px 16px;
+  border-radius: 16px;
+  margin-bottom: 16px;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  box-shadow: 0 3px 15px #0002;
+}
+.message.error {
+  color: var(--danger);
+}
+label {
+  display: block;
+  font-weight: 600;
+  margin: 16px 0 6px;
+}
+input,
+select,
+textarea {
+  display: block;
+  width: 100%;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px;
+  min-height: 48px;
+}
+textarea {
+  resize: vertical;
+}
+form .button {
+  margin-top: 16px;
+  width: 100%;
+}
+.small {
+  font-size: 13px;
+  color: var(--muted);
+  margin-top: 16px;
+}
+#public-status {
+  margin: 12px 0 20px;
+}
+#verification .card h2 {
+  font-size: 24px;
+}
+#help-form {
+  margin-top: 16px;
+}
+#help-form h2 {
+  font-size: 20px;
+}
+footer {
+  text-align: center;
+  font-size: 13px;
+  color: var(--muted);
+  margin-top: 24px;
+}
+footer button {
+  font-size: 13px;
+}
+:focus-visible {
+  outline: 3px solid var(--green);
+  outline-offset: 3px;
+}
+@media (max-width: 340px) {
+  main {
+    padding-inline: 12px;
+  }
+  .digits {
+    gap: 6px;
+  }
+  .digit {
+    font-size: 28px;
+  }
+  .stars button {
+    min-width: 40px;
+  }
+  .rating-card h2 {
+    font-size: 22px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  * {
+    scroll-behavior: auto !important;
+  }
+}

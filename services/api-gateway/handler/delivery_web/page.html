@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="robots" content="noindex,nofollow" />
+    <meta name="color-scheme" content="light dark" />
+    <title>heyGo · Track your delivery</title>
+    <link rel="stylesheet" href="/delivery-web/assets/style.css" />
+    <script type="module" src="/delivery-web/assets/app.js"></script>
+  </head>
+  <body data-code="{{.Code}}" data-available="{{.Available}}">
+    <main>
+      <div
+        id="message"
+        class="message"
+        role="status"
+        aria-live="polite"
+        hidden
+      ></div>
+      <section id="verification" aria-labelledby="verify-title">
+        <a class="brand" href="/">heyGo</a>
+        <h1 id="verify-title">Track your delivery</h1>
+        <p id="public-status">{{.Message}}</p>
+        <div class="card">
+          <h2>Verify your phone</h2>
+          <p>
+            Use the phone number you gave the sender to see your package and
+            delivery code. You don’t need the app.
+          </p>
+          <form method="post" id="phone-form">
+            <label for="phone">Recipient phone number</label
+            ><input
+              id="phone"
+              name="phone"
+              type="tel"
+              autocomplete="tel"
+              placeholder="0801 234 5678"
+              required
+            /><button
+              type="submit"
+              class="button primary"
+              disabled
+            >
+              Send verification code
+            </button>
+          </form>
+          <form method="post" id="otp-form" hidden>
+            <label for="otp">Six-digit verification code</label
+            ><input
+              id="otp"
+              name="otp"
+              type="text"
+              inputmode="numeric"
+              autocomplete="one-time-code"
+              pattern="[0-9]{6}"
+              maxlength="6"
+              required
+            /><button class="button primary" type="submit">
+              Verify and track</button
+            ><button id="resend" type="button" class="text-button">
+              Resend verification code</button
+            ><button id="change-phone" type="button" class="text-button">
+              Use another number
+            </button>
+          </form>
+          <form method="post" id="pin-form" hidden>
+            <label for="pin">Your account’s four-digit PIN</label
+            ><input
+              id="pin"
+              type="password"
+              inputmode="numeric"
+              autocomplete="current-password"
+              pattern="[0-9]{4}"
+              maxlength="4"
+              required
+            /><button class="button primary" type="submit">Continue</button>
+          </form>
+        </div>
+        <p class="small">
+          Phone verification protects your handover code. Never give the rider
+          the code before you receive your package.
+        </p>
+      </section>
+      <section id="tracking" hidden>
+        <div id="live-view">
+          <p id="greeting" class="greeting"></p>
+          <h1 id="headline"></h1>
+          <div
+            id="map"
+            class="map"
+            role="img"
+            aria-label="Delivery route and rider position"
+          >
+            <div class="tiles" aria-hidden="true"></div>
+            <svg
+              viewBox="0 0 400 180"
+              preserveAspectRatio="none"
+              aria-hidden="true"
+            ></svg>
+            <p class="map-unavailable" hidden>
+              Map unavailable. You can still use your delivery code.
+            </p>
+            <a
+              class="attribution"
+              href="https://www.openstreetmap.org/copyright"
+              target="_blank"
+              rel="noopener noreferrer"
+              >© OpenStreetMap contributors</a
+            >
+          </div>
+          <div id="code-card" class="code-card">
+            <h2>YOUR DELIVERY CODE</h2>
+            <div id="digits" class="digits" aria-label="Delivery code"></div>
+            <p id="handover-help"></p>
+          </div>
+          <p id="reset-help" class="card" hidden>
+            Code reset. Request a new SMS.
+          </p>
+          <div id="code-actions" class="code-actions">
+            <button id="sms" class="text-button" type="button">
+              Send delivery code by SMS</button
+            ><button id="reset" class="text-button" type="button">
+              Reset delivery code
+            </button>
+          </div>
+          <a id="sms-fallback" class="button secondary" hidden
+            >Open Messages draft</a
+          >
+          <div id="rider-card" class="rider-card card">
+            <span id="avatar" class="avatar" aria-hidden="true"></span>
+            <div class="rider-details">
+              <strong id="rider-name"></strong><span id="vehicle"></span>
+            </div>
+            <button
+              id="call"
+              class="call"
+              type="button"
+              aria-label="Call rider"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  d="M7 3H4a1 1 0 0 0-1 1c0 9.4 7.6 17 17 17a1 1 0 0 0 1-1v-3l-5-2-2 2a14 14 0 0 1-7-7l2-2-2-5Z"
+                />
+              </svg>
+            </button>
+          </div>
+          <button
+            id="not-home"
+            class="button secondary"
+            type="button"
+            aria-expanded="false"
+            aria-controls="help-form"
+          >
+            Won’t be home?
+          </button>
+          <button
+            id="received"
+            class="text-button underlined received"
+            type="button"
+          >
+            Got it already? Rate the delivery
+          </button>
+        </div>
+        <div id="completed-view" hidden>
+          <div class="confirmation">
+            <span class="check" aria-hidden="true">✓</span>
+            <h1 id="complete-title"></h1>
+            <p id="complete-details"></p>
+          </div>
+          <div class="card rating-card">
+            <h2>How was the delivery?</h2>
+            <div
+              id="stars"
+              class="stars"
+              role="group"
+              aria-label="Rate the delivery"
+            ></div>
+            <button
+              id="report"
+              class="text-button underlined"
+              type="button"
+              aria-expanded="false"
+              aria-controls="help-form"
+            >
+              Something wrong with it? Tell us
+            </button>
+          </div>
+          <div class="promo">
+            <h2>Send one back?</h2>
+            <p>
+              Book 3 days ahead and a rider going that way carries it. Fixed
+              price.
+            </p>
+            <a
+              class="button yellow"
+              href="https://play.google.com/store/apps/details?id=ng.heygo.rider"
+              target="_blank"
+              rel="noopener noreferrer"
+              >Get the heyGo app</a
+            >
+          </div>
+        </div>
+        <form method="post" id="help-form" class="card" hidden>
+          <h2>Request a change or help</h2>
+          <p>
+            This goes to Support for review. It doesn’t automatically change the
+            delivery.
+          </p>
+          <label for="help-kind">What do you need?</label
+          ><select id="help-kind">
+            <option value="instructions">Update instructions</option>
+            <option value="alternative_receiver">
+              Someone else will receive it
+            </option>
+            <option value="reschedule">Request a different time</option>
+            <option value="problem">Report a problem</option></select
+          ><label for="help-details">Tell us what you need</label
+          ><textarea
+            id="help-details"
+            minlength="3"
+            maxlength="800"
+            rows="3"
+            required
+          ></textarea
+          ><button class="button primary" type="submit">
+            Send request to Support
+          </button>
+        </form>
+        <footer>
+          <p id="reference"></p>
+          <p id="pickup-time"></p>
+          <button id="refresh" class="text-button" type="button">
+            Refresh tracking</button
+          ><button id="sign-out" class="text-button" type="button">
+            Sign out
+          </button>
+        </footer>
+      </section>
+      <noscript
+        ><p>
+          Enable JavaScript to verify your phone and track this delivery.
+        </p></noscript
+      >
+    </main>
+  </body>
+</html>

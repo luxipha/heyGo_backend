@@ -43,11 +43,22 @@ func registerRiderIdentityRoutes(g *gin.RouterGroup, pool *pgxpool.Pool, cfg Pho
 
 func (a *riderIdentityAPI) profile(c *gin.Context) {
 	var name string
-	if err := a.pool.QueryRow(c.Request.Context(), `SELECT COALESCE((SELECT display_name FROM rider_profiles WHERE rider_id=u.id),'') FROM users u WHERE id=$1::UUID AND active=TRUE`, riderAccountOwner(c)).Scan(&name); err != nil {
+	var idVerified bool
+	if err := a.pool.QueryRow(c.Request.Context(), `SELECT COALESCE((SELECT display_name FROM rider_profiles WHERE rider_id=u.id),''),u.nin_verified FROM users u WHERE id=$1::UUID AND active=TRUE`, riderAccountOwner(c)).Scan(&name, &idVerified); err != nil {
 		accountError(c)
 		return
 	}
-	c.JSON(200, contracts.APIResponse{Data: gin.H{"displayName": name, "nameKind": "display", "legalNameCorrection": "support_review"}})
+	var idName any
+	if idVerified && len(a.auth.deliveryKey) == 32 {
+		var sealed []byte
+		if err := a.pool.QueryRow(c.Request.Context(), `SELECT n.name_ciphertext FROM driver_verified_legal_names n JOIN driver_documents d ON d.id=n.evidence_document_id WHERE n.driver_id=$1::UUID AND d.status='approved' ORDER BY n.created_at DESC,n.id DESC LIMIT 1`, riderAccountOwner(c)).Scan(&sealed); err == nil {
+			if value, err := openAdminValue(a.auth.deliveryKey, sealed, legalNamePurpose); err == nil {
+				idName = value
+			}
+		}
+	}
+	c.Header("Cache-Control", "no-store")
+	c.JSON(200, contracts.APIResponse{Data: gin.H{"displayName": name, "nameKind": "display", "idVerified": idVerified, "idName": idName, "legalNameCorrection": "support_review"}})
 }
 
 func (a *riderIdentityAPI) updateProfile(c *gin.Context) {

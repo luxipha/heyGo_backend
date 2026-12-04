@@ -10,7 +10,7 @@ import (
 // The caller must hold the account row lock and commit credits and repayments together.
 func RepayArrears(ctx context.Context, tx pgx.Tx, driverID, sourceKind string, balance *int64) error {
 	var reserved int64
-	if err := tx.QueryRow(ctx, `SELECT refund_reserved_kobo FROM driver_operating_accounts WHERE driver_id=$1::uuid`, driverID).Scan(&reserved); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT refund_reserved_kobo+commission_reserved_kobo FROM driver_operating_accounts WHERE driver_id=$1::uuid`, driverID).Scan(&reserved); err != nil {
 		return err
 	}
 	rows, err := tx.Query(ctx, `SELECT c.id::TEXT,c.amount_kobo

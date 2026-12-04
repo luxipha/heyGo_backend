@@ -158,3 +158,91 @@ fixtures use controlled provider responses and do not move real money or send SM
 No production migration, configuration, approval, deployment or app wiring is
 implied by passing these tests. Real provider/SMS, signed-in app and device journeys
 remain integration/release verification.
+
+
+## Short public tracking links
+
+Owner snapshots return a stable 15-character Crockford base32 token with 75 bits
+of randomness, derived with domain separation from the original random 256-bit
+secret. Generated codes exclude I, L, O and U; lowercase and grouping hyphens
+are accepted, with Crockford O-to-0 and I/L-to-1 input aliases. Only the token
+hash is stored in readable_tracking_hash. The original encrypted secret,
+64-character token hash and previous 12-character alias hash are retained.
+Owner reads backfill new hashes without changing lifecycle revisions.
+
+GET /delivery-tracking accepts the new readable code, previous case-sensitive
+12-character aliases, or original 64-character hex tokens in the Authorization
+bearer header. All retain the existing 60-day tracking window. Eight-character
+booking references never grant tracking access.
+
+Both public entrypoints share an IP budget of 10 requests per minute using the
+gateway's existing trusted-IP limiter. Invalid requests count too; request 11
+returns 429 with Retry-After and no-store. Alternating the API and webpage routes
+does not bypass this budget. Like the gateway's other in-memory limits, this
+budget is per process and resets on restart; a shared edge/store limiter would
+be needed for a fleet-wide budget. Browser live refresh uses the authenticated
+recipient endpoint every 15 seconds; public status is read at entry/verification.
+
+GET /t/:trackingCode now serves the standalone RW2/RW3 recipient web journey,
+not an app redirect. Before verification its HTML exposes only public status;
+no name, address, internal trip ID or handover code is embedded. JS, CSS and the
+same Figtree/Outfit fonts used by Rider are embedded in the gateway binary.
+Light/dark CSS maps the shared Rider brand colors; the code card stays on the
+night surface with Danfo Yellow and green digits in both themes.
+
+POST /t/:trackingCode/otp checks the entered phone against the intended recipient
+before reusing the normal phone OTP handler, provider, resend budgets and attempt
+limits. Verification and any existing account PIN use the normal auth endpoints.
+A recipient without the app can verify their phone and use the web page. Tokens
+stay in tab memory (no cookies or browser storage); a reload needs verification
+again. No provider SMS is used for handover-code drafting or reset. All private
+reads/actions still pass through the existing verified-recipient authorization.
+
+The verified page refreshes every 15 seconds while visible, follows the actual
+route and fresh rider position, offers rider calling and Support requests, and
+switches to RW3 on delivery. Ratings and delivered issue reports persist using
+the existing recipient APIs. Terminal transitions clear custody digits and draft
+links from the DOM. Reset hides the replacement until the next explicit SMS tap.
+Messages drafts contain the freshly fetched current code and never claim delivery.
+
+Map tiles use normal browser caching, visible OpenStreetMap attribution and an
+origin-only image referrer (never the tracking path or token). Only viewport tiles
+load; no offline/prefetch feature is provided. Provider policy:
+https://operations.osmfoundation.org/policies/tiles/
+
+Website source routing in apps/landing covers Vercel, Netlify and the existing
+Sites worker. /t/*, assets and the narrow auth/recipient endpoints forward to the
+gateway on the same browser origin; unknown paths do not become the homepage.
+The worker accepts DELIVERY_API_ORIGIN as an origin-only override. Production
+proxy ingress must preserve a trusted client identity for IP limits; do not trust
+arbitrary forwarded headers or weaken the existing trusted-hop middleware.
+
+DELIVERY_TRACKING_ORIGIN controls the server-supplied website share URL. It must
+be an HTTPS origin. Cloud Run defaults to https://heygo.ng; local gateways omit
+the override and Rider keeps the configured local API URL. Rider honors the
+server trackingUrl when present and retains its old token/API-host fallback.
+Ship the website rewrites and updated gateway together before enabling branded
+share links. These are source changes, not evidence of a deployed website.
+
+Local verification: go test ./shared/delivery ./services/api-gateway/handler with
+the delivery/web/auth test filters and isolated TEST_DATABASE_URL; npm ci && npm
+test in services/api-gateway/handler/delivery_web_test; node --test
+apps/landing/tests/delivery-tracking.test.mjs for website routing. Browser visual
+review and Samsung native SMS launching are separate device checks.
+
+Activity → Packages for you lists up to 50 deliveries addressed to the account's
+current verified phone. It never lists custody codes. Sender Activity rows keep
+opening the existing sender map/receipt, without recipient controls. Recipient
+tracking opens directly without manual code or internal-ID inputs. It uses the
+booking reference, local display times, accepted vehicle details and (only while
+collected) the recipient's six-digit handover code. Fresh rider GPS (30 seconds)
+can supply a route-based arrival estimate; unavailable/stale location or routing
+omits the estimate rather than inventing one. Terminal deliveries omit custody
+codes and live positions.
+
+Recipient completion has its own confirmation, persisted recipient rating
+(migration 162, separate from the sender's trip rating), and problem reporting.
+Other recipient change requests remain limited to live deliveries. SMS buttons
+open the native composer with a freshly fetched code; they do not send through
+the provider. Reset rotates the code and refreshes the revision without opening
+the composer or sending a message.

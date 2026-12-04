@@ -7,6 +7,7 @@ import (
 	"errors"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/luxipha/heyGo_backend/shared/commission"
 	"github.com/luxipha/heyGo_backend/shared/messaging"
 	"strings"
 	"time"
@@ -61,6 +62,9 @@ func (s *Service) Change(ctx context.Context, owner, id string, b Change) error 
 	if rev != b.ExpectedRevision {
 		return fail(409, "delivery_changed")
 	}
+	if stage == "collected" || stage == "returning" || stage == "returned" || stage == "delivered" {
+		return fail(409, "delivery_change_after_pickup")
+	}
 	if stage != "awaiting_payment" && stage != "scheduled" && stage != "searching" {
 		return fail(409, "delivery_change_unavailable")
 	}
@@ -80,8 +84,11 @@ func (s *Service) Change(ctx context.Context, owner, id string, b Change) error 
 	d.Pickup.Landmark = b.PickupLandmark
 	d.Dropoff.Landmark = b.DropoffLandmark
 	if !b.PickupAt.IsZero() && !b.PickupAt.Equal(originalTime) {
-		if d.Service != "scheduled" || claimed != nil || b.PickupAt.Before(time.Now().Add(time.Duration(advance)*time.Hour)) {
+		if d.Service != "scheduled" || claimed != nil {
 			return fail(409, "delivery_reschedule_unavailable")
+		}
+		if b.PickupAt.Before(time.Now().Add(time.Duration(advance) * time.Hour)) {
+			return &Problem{Status: 409, Code: "delivery_advance_required", MinimumAdvanceHours: advance}
 		}
 		d.PickupAt = b.PickupAt
 	}
@@ -128,6 +135,9 @@ func (s *Service) ReleaseClaim(ctx context.Context, actor, id string, revision i
 	}
 	if current != revision || stage != "scheduled" || !by.After(time.Now()) {
 		return fail(409, "delivery_claim_release_unavailable")
+	}
+	if e = commission.Release(ctx, tx, id); e != nil {
+		return e
 	}
 	if _, e = tx.Exec(ctx, `UPDATE delivery_jobs SET claimed_driver_id=NULL,claimed_route_id=NULL,version=version+1,updated_at=now() WHERE trip_id=$1::uuid`, id); e != nil {
 		return e

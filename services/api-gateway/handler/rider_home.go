@@ -31,6 +31,7 @@ type riderHomeAPI struct {
 }
 
 type riderTripSnapshot struct {
+	BookingReference    string              `json:"bookingReference"`
 	VehiclePhoto        gin.H               `json:"vehiclePhoto"`
 	OfferDiscountKobo   int64               `json:"offerDiscountKobo"`
 	DestinationETA      riderDestinationETA `json:"destinationEta"`
@@ -93,7 +94,7 @@ func registerRiderHomeRoutes(authenticated *gin.RouterGroup, pool *pgxpool.Pool,
 	rider.GET("/fares/:fareID/trip", a.fareTrip)
 }
 
-// Recover unfinished transport and completed trips awaiting direct settlement.
+// Recover unfinished transport. Completed settlement is available in Activity.
 // Driver assertions are exposed as settlement status, never provider payment proof.
 func (a *riderHomeAPI) readTrip(ctx *gin.Context, id string, active bool) (*riderTripSnapshot, error) {
 	if a.pool == nil {
@@ -107,7 +108,7 @@ func (a *riderHomeAPI) readTrip(ctx *gin.Context, id string, active bool) (*ride
 		args = args[:1]
 	}
 	var t riderTripSnapshot
-	err := a.pool.QueryRow(ctx.Request.Context(), `SELECT t.id::TEXT,t.status,t.version,f.package_slug,COALESCE((SELECT name FROM ride_categories WHERE slug=f.package_slug),''),
+	err := a.pool.QueryRow(ctx.Request.Context(), `SELECT t.booking_reference,t.id::TEXT,t.status,t.version,f.package_slug,COALESCE((SELECT name FROM ride_categories WHERE slug=f.package_slug),''),
  ROUND(f.total_fare_minor)::BIGINT,t.no_show_debt_kobo,ROUND(f.total_fare_minor)::BIGINT+t.no_show_debt_kobo-t.ride_credit_kobo-CASE WHEN t.status='completed' THEN 0 ELSE LEAST(t.offer_discount_kobo,ROUND(f.total_fare_minor)::bigint) END,t.ride_credit_kobo,f.route,f.pickup_metadata,f.destination_metadata,t.matching_deadline,t.matching_outcome,
  (SELECT jsonb_build_object('id',a.trip_id::TEXT||':'||a.attempt::TEXT,'attempt',a.attempt,'status',a.status,'expiresAt',a.expires_at,'pickupEtaSeconds',NULL,'pickupEtaStatus','unavailable','vehicle',CASE WHEN a.status='accepted' THEN COALESCE(t.accepted_vehicle_snapshot,jsonb_build_object('vehicleId',v.id,'make',v.make,'model',v.model,'color',v.color,'plate',v.plate,'packageSlug',v.package_slug)) WHEN a.status='completed' THEN t.accepted_vehicle_snapshot ELSE NULL END) FROM driver_assignments a LEFT JOIN driver_vehicles v ON v.driver_id=a.driver_id WHERE a.trip_id=t.id AND a.driver_id=t.assigned_driver_id AND (a.status IN ('offered','accepted') OR (t.status='completed' AND a.status='completed')) ORDER BY a.attempt DESC LIMIT 1),
  CASE WHEN f.pickup IS NULL THEN 'null'::jsonb ELSE jsonb_build_object('latitude',ST_Y(f.pickup::geometry),'longitude',ST_X(f.pickup::geometry)) END,
@@ -125,7 +126,7 @@ func (a *riderHomeAPI) readTrip(ctx *gin.Context, id string, active bool) (*ride
  LEFT JOIN driver_live_locations l ON l.driver_id=d.id
  LEFT JOIN trip_settlements s ON s.trip_id=t.id
  WHERE t.rider_id=$1::UUID AND `+where+` ORDER BY t.created_at DESC,t.id DESC LIMIT 1`, args...).Scan(
-		&t.ID, &t.Status, &t.Version, &t.PackageSlug, &t.PackageName, &t.FareKobo, &t.NoShowDebtKobo, &t.AmountDueKobo, &t.RideCreditKobo, &t.Route, &t.PickupPlace, &t.DestinationPlace, &t.MatchingDeadline, &t.MatchingOutcome, &t.Assignment, &t.Pickup, &t.Destination, &t.Driver, &t.SettlementStatus, &t.CreatedAt, &t.UpdatedAt, &t.ArrivedAt, &t.StartedAt, &t.CompletedAt, &t.CancelledAt, &t.CancellationReason, &t.CancellationActor, &t.RidePreferences, &t.PreferencesRevision, &t.GuestName, &t.GuestPhone, &t.PickupNote, &t.Stops, &t.RouteRevision, &t.OfferDiscountKobo)
+		&t.BookingReference, &t.ID, &t.Status, &t.Version, &t.PackageSlug, &t.PackageName, &t.FareKobo, &t.NoShowDebtKobo, &t.AmountDueKobo, &t.RideCreditKobo, &t.Route, &t.PickupPlace, &t.DestinationPlace, &t.MatchingDeadline, &t.MatchingOutcome, &t.Assignment, &t.Pickup, &t.Destination, &t.Driver, &t.SettlementStatus, &t.CreatedAt, &t.UpdatedAt, &t.ArrivedAt, &t.StartedAt, &t.CompletedAt, &t.CancelledAt, &t.CancellationReason, &t.CancellationActor, &t.RidePreferences, &t.PreferencesRevision, &t.GuestName, &t.GuestPhone, &t.PickupNote, &t.Stops, &t.RouteRevision, &t.OfferDiscountKobo)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

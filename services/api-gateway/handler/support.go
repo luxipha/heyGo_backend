@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -69,6 +70,10 @@ func registerSupportRoutes(authenticated *gin.RouterGroup, pool *pgxpool.Pool, f
 	authenticated.GET("/support/cases/:caseID/messages", a.userMessages)
 	authenticated.POST("/support/cases/:caseID/messages", a.userMessage)
 	authenticated.POST("/support/cases/:caseID/read", a.userRead)
+	authenticated.POST("/support/cases/:caseID/status", a.userStatus)
+	rider := authenticated.Group("/rider", gatewayauth.RequireRole("rider"))
+	rider.GET("/profile/photo", a.riderPhoto)
+	rider.PUT("/profile/photo", a.saveRiderPhoto)
 }
 
 func registerAdminSupportRoutes(admin *gin.RouterGroup, pool *pgxpool.Pool, files storage.ObjectStore, csrf gin.HandlerFunc) {
@@ -843,14 +848,6 @@ type supportMessageBody struct {
 }
 
 func (a *supportAPI) appendMessage(ctx *gin.Context, caseID, senderID, kind string, body supportMessageBody) error {
-	if len(body.UploadIDs) > 0 && a.files == nil {
-		return errors.New("evidence storage is not configured")
-	}
-	if kind == "user" && len(body.UploadIDs) > 0 {
-		if err := a.verifySupportUploads(ctx, senderID, body.UploadIDs); err != nil {
-			return err
-		}
-	}
 	tx, err := a.pool.Begin(ctx.Request.Context())
 	if err != nil {
 		return err
@@ -864,6 +861,37 @@ func (a *supportAPI) appendMessage(ctx *gin.Context, caseID, senderID, kind stri
 	if err != nil {
 		return err
 	}
+	if kind == "user" && senderID != owner {
+		return errors.New("support case not found")
+	}
+	// Replays must succeed after evidence is consumed or the case is closed.
+	// Match both text and evidence before accepting a repeated message ID.
+	var priorID, priorBody string
+	replayErr := tx.QueryRow(ctx.Request.Context(), `SELECT id::TEXT,body FROM support_case_messages WHERE case_id=$1::UUID AND sender_kind=$2 AND COALESCE(sender_user_id::TEXT,sender_admin_id::TEXT)=$3 AND client_message_id=$4::UUID`, caseID, kind, senderID, body.ClientMessageID).Scan(&priorID, &priorBody)
+	if replayErr == nil {
+		var priorUploads []string
+		if err := tx.QueryRow(ctx.Request.Context(), `SELECT COALESCE(array_agg(u.id::TEXT ORDER BY u.id::TEXT),ARRAY[]::TEXT[]) FROM support_case_attachments a JOIN support_uploads u ON u.storage_key=a.storage_key AND u.owner_id=$2::UUID WHERE a.message_id=$1::UUID`, priorID, owner).Scan(&priorUploads); err != nil {
+			return err
+		}
+		requested := append([]string{}, body.UploadIDs...)
+		sort.Strings(requested)
+		if priorBody != strings.TrimSpace(body.Body) || strings.Join(priorUploads, ",") != strings.Join(requested, ",") {
+			return errors.New("client message ID was reused with different text or photos")
+		}
+		return nil
+	}
+	if !errors.Is(replayErr, pgx.ErrNoRows) {
+		return replayErr
+	}
+	if len(body.UploadIDs) > 0 && a.files == nil {
+		return errors.New("evidence storage is not configured")
+	}
+	if kind == "user" && len(body.UploadIDs) > 0 {
+		if err := a.verifySupportUploads(ctx, senderID, body.UploadIDs); err != nil {
+			return err
+		}
+	}
+
 	if caseStatus == "resolved" || caseStatus == "closed" {
 		return errors.New("support case is closed")
 	}

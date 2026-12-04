@@ -202,8 +202,8 @@ func (a *riderPhoneAPI) eligibility(c *gin.Context) {
 		return
 	}
 	missing := []string{}
-	if !state.EmailVerified {
-		missing = append(missing, "email")
+	if !state.NameProvided {
+		missing = append(missing, "name")
 	}
 	if !state.PhoneVerified {
 		missing = append(missing, "phone")

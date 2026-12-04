@@ -70,7 +70,7 @@ func (a *riderTripAPI) history(c *gin.Context) {
 		at, after = cursor.OccurredAt, cursor.ID
 	}
 	user, _ := gatewayauth.CurrentUser(c)
-	rows, err := a.pool.Query(c.Request.Context(), `SELECT id::TEXT,COALESCE(completed_at,cancelled_at,updated_at,created_at) FROM trips WHERE rider_id=$1::UUID AND status IN ('completed','cancelled') AND ($2::TIMESTAMPTZ IS NULL OR (COALESCE(completed_at,cancelled_at,updated_at,created_at),id)<($2,$3::UUID)) ORDER BY COALESCE(completed_at,cancelled_at,updated_at,created_at) DESC,id DESC LIMIT $4`, user.ID, at, after, limit+1)
+	rows, err := a.pool.Query(c.Request.Context(), `SELECT id::TEXT,COALESCE(completed_at,cancelled_at,updated_at,created_at) FROM trips WHERE rider_id=$1::UUID AND status IN ('completed','cancelled') AND (NOT $5::boolean OR (status='completed' AND EXISTS(SELECT 1 FROM trip_settlements s WHERE s.trip_id=trips.id AND s.status IN ('pending','disputed')))) AND ($2::TIMESTAMPTZ IS NULL OR (COALESCE(completed_at,cancelled_at,updated_at,created_at),id)<($2,$3::UUID)) ORDER BY COALESCE(completed_at,cancelled_at,updated_at,created_at) DESC,id DESC LIMIT $4`, user.ID, at, after, limit+1, c.Query("settlement") == "unresolved")
 	if err != nil {
 		driverError(c, 503, "history_unavailable", "Ride history is unavailable")
 		return
@@ -158,7 +158,7 @@ func (a *riderTripAPI) receipt(c *gin.Context) {
 		driverError(c, 503, "receipt_unavailable", "Receipt is unavailable")
 		return
 	}
-	c.JSON(200, contracts.APIResponse{Data: gin.H{"reference": "trip:" + t.ID, "trip": t, "fareKobo": t.FareKobo, "noShowDebtKobo": t.NoShowDebtKobo, "amountDueKobo": t.AmountDueKobo, "rideCreditKobo": t.RideCreditKobo, "currency": "NGN", "settlement": settlement, "providerVerified": settlement["providerVerified"]}})
+	c.JSON(200, contracts.APIResponse{Data: gin.H{"reference": t.BookingReference, "trip": t, "fareKobo": t.FareKobo, "noShowDebtKobo": t.NoShowDebtKobo, "amountDueKobo": t.AmountDueKobo, "rideCreditKobo": t.RideCreditKobo, "currency": "NGN", "settlement": settlement, "providerVerified": settlement["providerVerified"]}})
 }
 func (a *riderTripAPI) rating(c *gin.Context) {
 	t := a.owned(c)

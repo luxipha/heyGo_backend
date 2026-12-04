@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/luxipha/heyGo_backend/shared/commission"
 	"github.com/luxipha/heyGo_backend/shared/offers"
 	"github.com/luxipha/heyGo_backend/shared/referrals"
 	"github.com/luxipha/heyGo_backend/shared/rideridentity"
@@ -375,6 +376,9 @@ func (r *postgresTripRepo) UpdateWithDriver(ctx context.Context, tripID string, 
 			return r.GetByID(ctx, tripID)
 		}
 		return nil, ErrOfferNotActive
+	}
+	if err := commission.ReserveDelivery(ctx, tx, tripID, driver.Id); err != nil {
+		return nil, err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE driver_assignments SET status='accepted',responded_at=NOW() WHERE trip_id=$1::UUID AND driver_id=$2::UUID AND status='offered'`, tripID, driver.Id); err != nil {
 		return nil, fmt.Errorf("accept assignment: %w", err)

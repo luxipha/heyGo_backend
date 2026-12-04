@@ -117,6 +117,9 @@ func TestQuoteUsesPublishedMarketPricingAndPersistsVersion(t *testing.T) {
 	if _, err = pool.Exec(ctx, `UPDATE users SET email=$2,email_verified=true,phone_e164=$3,phone_verified_at=NOW() WHERE id=$1::uuid`, rider, rider+"@example.test", "+999"+fmt.Sprintf("%012d", seed)); err != nil {
 		t.Fatal(err)
 	}
+	if _, err = pool.Exec(ctx, `INSERT INTO rider_profiles(rider_id,display_name) VALUES($1::uuid,'Pricing test rider')`, rider); err != nil {
+		t.Fatal(err)
+	}
 	futureFares, e := service.GenerateTripFares(ctx, rider, route, &sharedtypes.Coordinate{Latitude: y + 0.0005, Longitude: x + 0.0005}, &sharedtypes.Coordinate{Latitude: y + 0.0006, Longitude: x + 0.0006}, boundaryAt)
 	if e != nil {
 		t.Fatal(e)

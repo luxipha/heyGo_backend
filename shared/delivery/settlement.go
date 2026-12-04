@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/luxipha/heyGo_backend/shared/commission"
 	"github.com/luxipha/heyGo_backend/shared/statutory"
 	"math"
 )
@@ -13,15 +14,25 @@ import (
 // after custody ends. Direct collection is a driver assertion, not bank proof.
 func settle(ctx context.Context, tx pgx.Tx, id string) error {
 	var driver, method, stage string
-	var gross, commission, earnings int64
-	if e := tx.QueryRow(ctx, `SELECT e.driver_id::text,j.payment_method,j.stage,e.fare_kobo,e.commission_kobo,e.earnings_kobo FROM driver_trip_earnings e JOIN delivery_jobs j ON j.trip_id=e.trip_id WHERE e.trip_id=$1::uuid`, id).Scan(&driver, &method, &stage, &gross, &commission, &earnings); e != nil {
+	var gross, fee, earnings int64
+	if e := tx.QueryRow(ctx, `SELECT e.driver_id::text,j.payment_method,j.stage,e.fare_kobo,e.commission_kobo,e.earnings_kobo FROM driver_trip_earnings e JOIN delivery_jobs j ON j.trip_id=e.trip_id WHERE e.trip_id=$1::uuid`, id).Scan(&driver, &method, &stage, &gross, &fee, &earnings); e != nil {
 		return e
 	}
-	delta := -commission
+	delta := -fee
 	kind := "delivery_commission"
 	if method == "prepaid" {
 		delta = earnings
 		kind = "delivery_collection"
+	}
+	var policy *string
+	if e := tx.QueryRow(ctx, `SELECT q.commission_policy_id::text FROM delivery_jobs j JOIN delivery_quotes q ON q.id=j.quote_id WHERE j.trip_id=$1::uuid`, id).Scan(&policy); e != nil {
+		return e
+	}
+	if policy != nil && method != "prepaid" {
+		if e := commission.Settle(ctx, tx, id, fee); e != nil {
+			return e
+		}
+		delta = 0
 	}
 	if delta != 0 {
 		if _, e := tx.Exec(ctx, `INSERT INTO driver_operating_accounts(driver_id)VALUES($1::uuid)ON CONFLICT DO NOTHING`, driver); e != nil {

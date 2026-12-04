@@ -8,6 +8,8 @@ import (
 	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base32"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -24,12 +26,13 @@ import (
 )
 
 type Problem struct {
-	Status int
-	Code   string
+	Status              int
+	Code                string
+	MinimumAdvanceHours int
 }
 
 func (p *Problem) Error() string         { return p.Code }
-func fail(status int, code string) error { return &Problem{status, code} }
+func fail(status int, code string) error { return &Problem{Status: status, Code: code} }
 
 var ErrUnavailable = errors.New("delivery service unavailable")
 
@@ -37,11 +40,12 @@ type SMS interface {
 	SendOTP(context.Context, string, string) error
 }
 type Service struct {
-	Pool   *pgxpool.Pool
-	Routes geo.RouteService
-	Files  storage.ObjectStore
-	Key    []byte
-	SMS    SMS
+	TrackingOrigin string
+	Pool           *pgxpool.Pool
+	Routes         geo.RouteService
+	Files          storage.ObjectStore
+	Key            []byte
+	SMS            SMS
 }
 type Place struct {
 	geo.Coordinate
@@ -124,7 +128,7 @@ type Policy struct {
 }
 
 func (p Policy) Validate() error {
-	if len(p.MarketCode) < 1 || len(p.MarketCode) > 64 || (p.Service != "express" && p.Service != "scheduled") || (p.Size != "envelope" && p.Size != "small" && p.Size != "medium" && p.Size != "large") || p.BaseKobo < 1 || p.BaseKobo > 100000000 || p.PerKmKobo < 0 || p.PerKmKobo > 1000000 || p.MaxWeightGrams < 1 || p.MaxWeightGrams > 100000 || p.MaxDistanceMeters < 100 || p.MaxDistanceMeters > 500000 || p.MinimumAdvanceHours < 1 || p.MinimumAdvanceHours > 720 || p.CommissionBPS != 0 || p.ReturnEarningBPS < 0 || p.ReturnEarningBPS > 10000 || len(strings.TrimSpace(p.Reason)) < 1 || len(p.Reason) > 500 || len(p.PaymentMethods) < 1 || len(p.PaymentMethods) > 3 {
+	if len(p.MarketCode) < 1 || len(p.MarketCode) > 64 || (p.Service != "express" && p.Service != "scheduled") || (p.Size != "envelope" && p.Size != "small" && p.Size != "medium" && p.Size != "large") || p.BaseKobo < 1 || p.BaseKobo > 100000000 || p.PerKmKobo < 0 || p.PerKmKobo > 1000000 || p.MaxWeightGrams < 1 || p.MaxWeightGrams > 100000 || p.MaxDistanceMeters < 100 || p.MaxDistanceMeters > 500000 || p.MinimumAdvanceHours < 1 || p.MinimumAdvanceHours > 720 || (p.CommissionBPS < 0 || p.CommissionBPS > 10000) || p.ReturnEarningBPS < 0 || p.ReturnEarningBPS > 10000 || len(strings.TrimSpace(p.Reason)) < 1 || len(p.Reason) > 500 || len(p.PaymentMethods) < 1 || len(p.PaymentMethods) > 3 {
 		return fail(400, "invalid_delivery_policy")
 	}
 	if p.Service == "scheduled" && p.MinimumAdvanceHours < 24 {
@@ -132,7 +136,7 @@ func (p Policy) Validate() error {
 	}
 	seen := map[string]bool{}
 	for _, v := range p.PaymentMethods {
-		if seen[v] || (v != "prepaid" && v != "cash_on_delivery" && v != "transfer_on_delivery") {
+		if seen[v] || (v != "cash_on_delivery" && v != "prepaid" && v != "transfer_on_delivery") {
 			return fail(400, "invalid_delivery_policy")
 		}
 		seen[v] = true
@@ -177,6 +181,34 @@ func randomToken() (string, error) {
 	b := make([]byte, 32)
 	_, e := rand.Read(b)
 	return hex.EncodeToString(b), e
+}
+
+// A domain-separated 72-bit alias of an independently random 256-bit token.
+// Never derive tracking capabilities from the booking reference or trip ID.
+func legacyShortTrackingToken(original string) string {
+	sum := sha256.Sum256([]byte("heygo-short-tracking:v1:" + original))
+	return base64.RawURLEncoding.EncodeToString(sum[:9])
+}
+
+const trackingAlphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+// Fifteen Crockford base32 characters retain 75 bits of random capability.
+func shortTrackingToken(original string) string {
+	sum := sha256.Sum256([]byte("heygo-readable-tracking:v2:" + original))
+	return base32.NewEncoding(trackingAlphabet).WithPadding(base32.NoPadding).EncodeToString(sum[:10])[:15]
+}
+func normalizeTrackingToken(token string) (string, bool) {
+	token = strings.ReplaceAll(strings.ToUpper(strings.TrimSpace(token)), "-", "")
+	if len(token) != 15 {
+		return "", false
+	}
+	token = strings.NewReplacer("O", "0", "I", "1", "L", "1").Replace(token)
+	for _, c := range token {
+		if !strings.ContainsRune(trackingAlphabet, c) {
+			return "", false
+		}
+	}
+	return token, true
 }
 func digest(v any) []byte { b, _ := json.Marshal(v); h := sha256.Sum256(b); return h[:] }
 

@@ -1,0 +1,12 @@
+{
+  "name": "heygo-recipient-web-tests",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --experimental-vm-modules --test *.test.mjs"
+  },
+  "devDependencies": {
+    "jsdom": "26.1.0",
+    "prettier": "3.4.2"
+  }
+}

@@ -187,7 +187,7 @@ func (a *scheduledAPI) create(c *gin.Context) {
 	}
 	if e := rideridentity.Require(ctx, tx, u.ID); e != nil {
 		if errors.Is(e, rideridentity.ErrContactVerificationRequired) {
-			driverError(c, 403, "rider_contact_verification_required", "Verify both your email and phone before booking a ride.")
+			driverError(c, 403, "rider_contact_verification_required", "Add your name and verify your phone before booking a ride.")
 		} else {
 			heroFailure(c)
 		}

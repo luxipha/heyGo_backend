@@ -604,7 +604,7 @@ func publicTripError(ctx *gin.Context, err error) bool {
 		case "fare_foreign":
 			message = "This ride option belongs to another account."
 		case "rider_contact_verification_required":
-			message = "Verify both your email and phone before booking a ride."
+			message = "Add your name and verify your phone before booking a ride."
 		case "rider_restricted":
 			message = "Ride requests are currently restricted for your account."
 		case "market_unavailable":

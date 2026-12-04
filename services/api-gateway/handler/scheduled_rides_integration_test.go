@@ -132,10 +132,11 @@ func TestScheduledLocalBookingAndRecovery(t *testing.T) {
 	for _, id := range []string{rider, other} {
 		exec(`UPDATE users SET email=id::text||'@example.test',phone_e164='+23480'||lpad((abs(hashtext(id::text)::bigint)%100000000)::text,8,'0'),phone_verified_at=NOW() WHERE id=$1::uuid`, id)
 	}
+	exec(`INSERT INTO rider_profiles(rider_id,display_name)VALUES($1::uuid,'Test Rider'),($2::uuid,'Other Rider')`, rider, other)
 	request := uuid.NewString()
 	at := time.Now().UTC().Add(2 * time.Hour).Truncate(time.Second)
 	body := fmt.Sprintf(`{"requestId":%q,"fareId":%q,"pickupAt":%q,"confirmed":true}`, request, fare, at.Format(time.RFC3339))
-	for _, field := range []string{"email_verified=FALSE", "phone_verified_at=NULL"} {
+	for _, field := range []string{"phone_verified_at=NULL"} {
 		exec(`UPDATE users SET `+field+` WHERE id=$1::uuid`, rider)
 		denied := call(rider, "POST", "/rider/scheduled-rides", body)
 		if denied.Code != 403 || !strings.Contains(denied.Body.String(), "rider_contact_verification_required") {

@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	driverrepo "github.com/luxipha/heyGo_backend/services/driver-service/repo"
 	triprepo "github.com/luxipha/heyGo_backend/services/trip-service/repo"
+	"github.com/luxipha/heyGo_backend/shared/commission"
 	"github.com/luxipha/heyGo_backend/shared/contracts"
 	shareddb "github.com/luxipha/heyGo_backend/shared/db"
 	"github.com/luxipha/heyGo_backend/shared/geo"
@@ -121,6 +123,7 @@ func newFixture(t *testing.T) *fixture {
 	exec(`INSERT INTO admin_users(id,username,password_hash)VALUES($1::uuid,$1,'test')`, f.admin)
 	for i, id := range []string{f.owner, f.driver, f.other} {
 		exec(`INSERT INTO users(id,casper_id_user_id,human_id,roles,phone_e164,phone_verified_at,email,email_verified)VALUES($1::uuid,$1,$1,ARRAY['rider','driver'],$2,now(),$3,true)`, id, fmt.Sprintf("+2348%09d", (time.Now().UnixNano()+int64(i))%1000000000), id+"@example.test")
+		exec(`INSERT INTO rider_profiles(rider_id,display_name)VALUES($1::uuid,'Test Rider')`, id)
 	}
 	approver := uuid.NewString()
 	exec(`INSERT INTO admin_users(id,username,password_hash)VALUES($1::uuid,$1,'test')`, approver)
@@ -131,6 +134,7 @@ func newFixture(t *testing.T) *fixture {
 	})
 	exec(`INSERT INTO trip_geofences(id,kind,code,name,version,boundary,status,effective_from,created_by,approved_by,approved_at)VALUES($1::uuid,'market',$2,$2,1,ST_GeomFromText('MULTIPOLYGON(((124 15,125 15,125 16,124 16,124 15)))',4326),'approved',now()-INTERVAL '1 day',$3::uuid,$4::uuid,now())`, uuid.NewString(), f.market, f.admin, approver)
 	for _, service := range []string{"express", "scheduled"} {
+		exec(`INSERT INTO service_commission_policies(id,service,market_code,enabled,commission_bps,cancellation_before_pickup_bps,return_fare_bps,reason,created_by)VALUES($1::uuid,$2,$3,true,0,0,2500,'Synthetic no-fee legacy fixture',$4::uuid)`, uuid.NewString(), "logistics."+service, f.market, f.admin)
 		exec(`INSERT INTO delivery_rate_policies(market_code,service,size,enabled,base_kobo,per_km_kobo,max_weight_grams,max_distance_meters,minimum_advance_hours,commission_bps,return_earning_bps,payment_methods,created_by,reason)VALUES($1,$2,'small',true,200000,10000,10000,100000,72,0,2500,ARRAY['cash_on_delivery','prepaid','transfer_on_delivery'],$3::uuid,'Synthetic test policy')`, f.market, service, f.admin)
 	}
 	exec(`INSERT INTO driver_profiles(driver_id,manual_verification_status)VALUES($1::uuid,'approved')`, f.driver)
@@ -141,6 +145,7 @@ func newFixture(t *testing.T) *fixture {
 	}
 	exec(`INSERT INTO logistics_partner_reviews(driver_id,policy_version,profile_version,status,reviewed_by,reason)VALUES($1::uuid,$2,1,'approved',$3::uuid,'Synthetic test review')`, f.driver, policy, f.admin)
 	exec(`INSERT INTO drivers(id,name,car_plate,package_slug,status)VALUES($1::uuid,'Test partner','','','offline')`, f.driver)
+	exec(`INSERT INTO operating_balance_policies(id,market_code,version,minimum_kobo,warning_kobo,allow_negative,maximum_negative_kobo,status,effective_from,created_by,approved_by,approved_at)VALUES($1::uuid,$2,1,0,0,false,0,'approved',now()-INTERVAL '1 day',$3::uuid,$4::uuid,now()) ON CONFLICT(market_code,version) DO NOTHING`, uuid.NewString(), f.market, f.admin, approver)
 	f.s = &Service{Pool: p, Routes: testRoutes{}, Key: bytes.Repeat([]byte{17}, 32), Files: &memoryFiles{data: map[string][]byte{}}}
 	f.draft = Draft{Pickup: Place{Coordinate: geo.Coordinate{Latitude: 15.5, Longitude: 124.5}, Address: "Pickup test address"}, Dropoff: Place{Coordinate: geo.Coordinate{Latitude: 15.52, Longitude: 124.52}, Address: "Dropoff test address"}, SenderName: "Sender", SenderPhone: "08031234567", RecipientName: "Recipient", RecipientPhone: "08039876543", Size: "small", WeightGrams: 1000, Contents: "Books", Permitted: true, Service: "express", PaymentMethod: "cash_on_delivery"}
 	return f
@@ -208,6 +213,44 @@ func TestDeliveryCustodyAndPrivacy(t *testing.T) {
 	}
 	if _, e = f.s.Track(ctx, v.TrackingToken); e != nil {
 		t.Fatal(e)
+	}
+	if len(v.TrackingToken) != 15 {
+		t.Fatalf("tracking token length %d", len(v.TrackingToken))
+	}
+	var encryptedTracking []byte
+	if e = f.p.QueryRow(ctx, `SELECT tracking_secret FROM delivery_jobs WHERE trip_id=$1::uuid`, id).Scan(&encryptedTracking); e != nil {
+		t.Fatal(e)
+	}
+	legacy, e := open(f.s.Key, id, "tracking", encryptedTracking)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = f.s.Track(ctx, legacy); e != nil {
+		t.Fatal("legacy tracking broke", e)
+	}
+	if _, e = f.s.Track(ctx, v.BookingReference); e == nil {
+		t.Fatal("booking reference granted public tracking")
+	}
+	if _, e = f.s.Track(ctx, legacyShortTrackingToken(legacy)); e != nil {
+		t.Fatal("v1 short tracking broke", e)
+	}
+	if _, e = f.s.Track(ctx, strings.ToLower(v.TrackingToken)); e != nil {
+		t.Fatal("lowercase tracking failed", e)
+	}
+	grouped := v.TrackingToken[:5] + "-" + v.TrackingToken[5:10] + "-" + v.TrackingToken[10:]
+	if _, e = f.s.Track(ctx, grouped); e != nil {
+		t.Fatal("grouped tracking failed", e)
+	}
+	alias := v.TrackingToken
+	if _, e = f.p.Exec(ctx, `UPDATE delivery_jobs SET readable_tracking_hash=NULL WHERE trip_id=$1::uuid`, id); e != nil {
+		t.Fatal(e)
+	}
+	v, e = f.s.Get(ctx, f.owner, id)
+	if e != nil || v.TrackingToken != alias {
+		t.Fatal("alias changed on restoration", e)
+	}
+	if _, e = f.s.Track(ctx, alias); e != nil {
+		t.Fatal("legacy booking alias not backfilled", e)
 	}
 	if _, e = f.s.Track(ctx, "bad"); e == nil {
 		t.Fatal("invalid token")
@@ -281,6 +324,18 @@ func TestDeliveryCustodyAndPrivacy(t *testing.T) {
 	if e != nil || v.Stage != "delivered" || v.ProviderVerified {
 		t.Fatalf("bad final state %+v %v", v, e)
 	}
+	issue := action(t, f, id, f.owner, "issue", "", "", 0)
+	issue.Reason = "Package damaged"
+	if e = f.s.Act(ctx, f.owner, id, issue); e != nil {
+		t.Fatal(e)
+	}
+	if e = f.s.Act(ctx, f.owner, id, issue); e != nil {
+		t.Fatal(e)
+	}
+	var issues, collections int
+	if e = f.p.QueryRow(ctx, `SELECT (SELECT count(*) FROM delivery_issues WHERE trip_id=$1::uuid),(SELECT count(*) FROM delivery_collections WHERE trip_id=$1::uuid)`, id).Scan(&issues, &collections); e != nil || issues != 1 || collections != 1 {
+		t.Fatalf("issue=%d collections=%d error=%v", issues, collections, e)
+	}
 	var earnings int64
 	if e = f.p.QueryRow(ctx, `SELECT earnings_kobo FROM driver_trip_earnings WHERE trip_id=$1::uuid`, id).Scan(&earnings); e != nil || earnings != 240000 {
 		t.Fatalf("earnings %d %v", earnings, e)
@@ -346,10 +401,11 @@ func TestDeliveryActualDispatchAndCancellationRelease(t *testing.T) {
 	}
 	approver := uuid.NewString()
 	exec(`INSERT INTO admin_users(id,username,password_hash)VALUES($1::uuid,$1,'test')`, approver)
-	exec(`INSERT INTO operating_balance_policies(id,market_code,version,minimum_kobo,warning_kobo,allow_negative,maximum_negative_kobo,status,effective_from,created_by,approved_by,approved_at)VALUES($1::uuid,$2,1,0,0,false,0,'approved',now()-INTERVAL '1 day',$3::uuid,$4::uuid,now())`, uuid.NewString(), f.market, f.admin, approver)
+	exec(`INSERT INTO operating_balance_policies(id,market_code,version,minimum_kobo,warning_kobo,allow_negative,maximum_negative_kobo,status,effective_from,created_by,approved_by,approved_at)VALUES($1::uuid,$2,1,0,0,false,0,'approved',now()-INTERVAL '1 day',$3::uuid,$4::uuid,now()) ON CONFLICT(market_code,version) DO NOTHING`, uuid.NewString(), f.market, f.admin, approver)
 	exec(`INSERT INTO driver_live_locations(driver_id,location)VALUES($1::uuid,ST_SetSRID(ST_MakePoint(124.5,15.5),4326)::geography)`, f.driver)
 	exec(`INSERT INTO driver_socket_sessions(driver_id,session_id,expires_at)VALUES($1::uuid,$2::uuid,now()+INTERVAL '1 hour')`, f.driver, uuid.NewString())
 	exec(`UPDATE drivers SET available=true,status='available',online_requested=true,online_market_code=$2,location=ST_SetSRID(ST_MakePoint(124.5,15.5),4326)::geography WHERE id=$1::uuid`, f.driver, f.market)
+	exec(`INSERT INTO service_commission_policies(id,service,market_code,enabled,commission_bps,cancellation_before_pickup_bps,return_fare_bps,reason,created_by)VALUES($1::uuid,'logistics.express',$2,true,2000,0,2500,'Synthetic acceptance fee',$3::uuid)`, uuid.NewString(), f.market, f.admin)
 	id := f.book(t)
 	var payload []byte
 	if e := f.p.QueryRow(ctx, `SELECT payload FROM trip_event_outbox WHERE trip_id=$1::uuid AND topic=$2 ORDER BY id LIMIT 1`, id, contracts.TripEventCreated).Scan(&payload); e != nil {
@@ -372,6 +428,11 @@ func TestDeliveryActualDispatchAndCancellationRelease(t *testing.T) {
 		t.Fatal(e)
 	}
 	trips := triprepo.NewPostgresRepository(f.p)
+	exec(`INSERT INTO driver_operating_accounts(driver_id,balance_kobo)VALUES($1::uuid,47999)`, f.driver)
+	if _, e = trips.UpdateWithDriver(ctx, id, &tripproto.TripDriver{Id: f.driver}); !errors.Is(e, commission.ErrInsufficientBalance) {
+		t.Fatalf("accepted without commission funds: %v", e)
+	}
+	exec(`UPDATE driver_operating_accounts SET balance_kobo=48000 WHERE driver_id=$1::uuid`, f.driver)
 	if _, e = trips.UpdateWithDriver(ctx, id, &tripproto.TripDriver{Id: f.driver}); e != nil {
 		t.Fatal(e)
 	}
@@ -552,6 +613,22 @@ func TestDeliveryRecipientAuthorizationAndCodeRecovery(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+
+	if e = f.s.CheckTrackingRecipientPhone(ctx, v.TrackingToken, f.draft.RecipientPhone); e != nil {
+		t.Fatal(e)
+	}
+	if e = f.s.CheckTrackingRecipientPhone(ctx, v.TrackingToken, "+2348000000000"); e == nil {
+		t.Fatal("unrelated phone allowed verification")
+	}
+	if _, e = f.s.Recipient(ctx, f.other, id); e != nil {
+		t.Fatal(e)
+	}
+
+	f.s.TrackingOrigin = "https://heygo.ng"
+	branded, e := f.s.Get(ctx, f.owner, id)
+	if e != nil || branded.TrackingURL != "https://heygo.ng/t/"+branded.TrackingToken {
+		t.Fatal("missing website tracking link", e)
+	}
 	old := v.PickupCode
 	if e = f.s.ResetCode(ctx, f.driver, id, "pickup", uuid.NewString(), v.Revision); e == nil {
 		t.Fatal("partner rotated sender code")
@@ -567,7 +644,9 @@ func TestDeliveryRecipientAuthorizationAndCodeRecovery(t *testing.T) {
 	if e != nil || len(v.PickupCode) != 6 {
 		t.Fatal(e)
 	}
-	_ = old
+	if v.PickupCode == old {
+		t.Fatal("reset retained old pickup code")
+	}
 	if e = f.s.Act(ctx, f.driver, id, action(t, f, id, f.driver, "collect", v.PickupCode, f.proof(t, id, "pickup"), 0)); e != nil {
 		t.Fatal(e)
 	}
@@ -577,6 +656,31 @@ func TestDeliveryRecipientAuthorizationAndCodeRecovery(t *testing.T) {
 	if _, e = f.s.Recipient(ctx, f.other, id); e != nil {
 		t.Fatal(e)
 	}
+	if _, e = f.s.RecipientContact(ctx, f.owner, id); e == nil {
+		t.Fatal("sender accessed recipient contact")
+	}
+	if _, e = f.s.RecipientContact(ctx, f.other, id); e != nil {
+		t.Fatal("recipient contact unavailable", e)
+	}
+
+	if _, e = f.p.Exec(ctx, `UPDATE drivers SET location=ST_SetSRID(ST_MakePoint($2,$3),4326)::geography,last_seen_at=now() WHERE id=$1::uuid`, f.driver, f.draft.Pickup.Longitude, f.draft.Pickup.Latitude); e != nil {
+		t.Fatal(e)
+	}
+	moving, e := f.s.Recipient(ctx, f.other, id)
+	if e != nil || moving["arrivalAt"] == nil {
+		t.Fatal("missing fresh arrival estimate", e)
+	}
+	if _, e = f.p.Exec(ctx, `UPDATE drivers SET last_seen_at=now()-INTERVAL '1 minute' WHERE id=$1::uuid`, f.driver); e != nil {
+		t.Fatal(e)
+	}
+	stale, e := f.s.Recipient(ctx, f.other, id)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if stale["arrivalAt"] != nil || stale["riderLocation"] != nil {
+		t.Fatal("stale rider position presented as live")
+	}
+
 	if e = f.s.RequestCode(ctx, f.owner, id, "delivery"); e == nil {
 		t.Fatal("sender requested recipient code")
 	}
@@ -599,6 +703,89 @@ func TestDeliveryRecipientAuthorizationAndCodeRecovery(t *testing.T) {
 	if e = f.s.RecipientRequest(ctx, f.other, id, b); e != nil {
 		t.Fatal(e)
 	}
+	v, e = f.s.Get(ctx, f.owner, id)
+	if e != nil {
+		t.Fatal(e)
+	}
+	oldDeliveryCode := sms.code
+	if e = f.s.ResetCode(ctx, f.other, id, "delivery", uuid.NewString(), v.Revision); e != nil {
+		t.Fatal(e)
+	}
+	if sms.calls != 1 {
+		t.Fatal("reset sent an SMS")
+	}
+	updated, e := f.s.Get(ctx, f.owner, id)
+	if e != nil || updated.Revision <= v.Revision {
+		t.Fatal("reset did not advance revision", e)
+	}
+	var secret []byte
+	if e = f.p.QueryRow(ctx, `SELECT delivery_secret FROM delivery_jobs WHERE trip_id=$1::uuid`, id).Scan(&secret); e != nil {
+		t.Fatal(e)
+	}
+	newCode, e := open(f.s.Key, id, "delivery", secret)
+	if e != nil || newCode == oldDeliveryCode {
+		t.Fatal("reset retained old delivery code", e)
+	}
+	public, e := f.s.Recipient(ctx, f.other, id)
+	if e != nil {
+		t.Fatal(e)
+	}
+	encoded, e := json.Marshal(public)
+	if e != nil || !strings.Contains(string(encoded), newCode) {
+		t.Fatal("verified recipient did not receive replacement code", e)
+	}
+
+	if e = f.s.RecipientRate(ctx, f.other, id, 4); e == nil {
+		t.Fatal("rated before delivery")
+	}
+	inbox, e := f.s.RecipientList(ctx, f.other)
+	if e != nil || len(inbox) != 1 {
+		t.Fatal("missing recipient inbox", e)
+	}
+	senderInbox, e := f.s.RecipientList(ctx, f.owner)
+	if e != nil || len(senderInbox) != 0 {
+		t.Fatal("sender listed as recipient", e)
+	}
+	tracking, e := f.s.Track(ctx, updated.TrackingToken)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, ok := tracking["deliveryCode"]; ok {
+		t.Fatal("public tracking exposed custody code")
+	}
+	a := action(t, f, id, f.driver, "deliver", oldDeliveryCode, f.proof(t, id, "delivery"), 240000)
+	if e = f.s.Act(ctx, f.driver, id, a); e == nil {
+		t.Fatal("old delivery code still valid")
+	}
+	a = action(t, f, id, f.driver, "deliver", newCode, f.proof(t, id, "delivery"), 240000)
+	if e = f.s.Act(ctx, f.driver, id, a); e != nil {
+		t.Fatal(e)
+	}
+	completed, e := f.s.Recipient(ctx, f.other, id)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, ok := completed["deliveryCode"]; ok {
+		t.Fatal("completed recipient received code")
+	}
+	if _, e = f.s.RecipientContact(ctx, f.other, id); e == nil {
+		t.Fatal("contact remained available after completion")
+	}
+
+	if e = f.s.RecipientRate(ctx, f.owner, id, 5); e == nil {
+		t.Fatal("sender submitted recipient rating")
+	}
+	if e = f.s.RecipientRate(ctx, f.other, id, 4); e != nil {
+		t.Fatal(e)
+	}
+	completed, e = f.s.Recipient(ctx, f.other, id)
+	if e != nil || completed["submittedRating"] != float64(4) {
+		t.Fatal("rating not persisted", e)
+	}
+	if e = f.s.RecipientRequest(ctx, f.other, id, RecipientRequest{RequestID: uuid.NewString(), Kind: "problem", Details: "Delivered package damaged"}); e != nil {
+		t.Fatal(e)
+	}
+
 }
 func TestDeliveryScheduledClaimConcurrencyAndChanges(t *testing.T) {
 	f := newFixture(t)
@@ -702,5 +889,189 @@ func TestDeliveryArrearsPreserveRefundReservation(t *testing.T) {
 	var paid int64
 	if e = tx.QueryRow(ctx, `SELECT COALESCE(sum(amount_kobo),0)::bigint FROM statutory_charge_repayments WHERE driver_id=$1::uuid`, f.driver).Scan(&paid); e != nil || paid != 2000 {
 		t.Fatalf("repayment %d %v", paid, e)
+	}
+}
+
+func TestDeliveryBookingRequiresAccountName(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	q, e := f.s.Quote(ctx, f.owner, f.draft)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = f.p.Exec(ctx, `DELETE FROM rider_profiles WHERE rider_id=$1::uuid`, f.owner); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = f.s.Quote(ctx, f.owner, f.draft); e == nil {
+		t.Fatal("quote allowed without account name")
+	}
+	if _, e = f.s.Book(ctx, f.owner, q.ID); e == nil {
+		t.Fatal("booking allowed without account name")
+	}
+	if _, e = f.p.Exec(ctx, `INSERT INTO rider_profiles(rider_id,display_name)VALUES($1::uuid,'Ada')`, f.owner); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = f.s.Book(ctx, f.owner, q.ID); e != nil {
+		t.Fatal(e)
+	}
+}
+
+func TestCashCommissionReservationAndReturn(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	if _, e := f.p.Exec(ctx, `INSERT INTO service_commission_policies(id,service,market_code,enabled,commission_bps,cancellation_before_pickup_bps,return_fare_bps,reason,created_by)VALUES($1::uuid,'logistics.express',$2,true,2000,0,2500,'Synthetic 20 percent commission; quarter fare on return',$3::uuid)`, uuid.NewString(), f.market, f.admin); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := f.p.Exec(ctx, `INSERT INTO driver_operating_accounts(driver_id,balance_kobo,refund_reserved_kobo)VALUES($1::uuid,60000,10000)`, f.driver); e != nil {
+		t.Fatal(e)
+	}
+	id := f.book(t)
+	reserve := func(job string) error {
+		tx, e := f.p.Begin(ctx)
+		if e != nil {
+			return e
+		}
+		defer tx.Rollback(ctx)
+		if e = commission.ReserveDelivery(ctx, tx, job, f.driver); e != nil {
+			return e
+		}
+		return tx.Commit(ctx)
+	}
+	if e := reserve(id); e != nil {
+		t.Fatal(e)
+	}
+	if e := reserve(id); e != nil {
+		t.Fatal(e)
+	}
+	var held int64
+	if e := f.p.QueryRow(ctx, `SELECT commission_reserved_kobo FROM driver_operating_accounts WHERE driver_id=$1::uuid`, f.driver).Scan(&held); e != nil || held != 48000 {
+		t.Fatalf("held %d %v", held, e)
+	}
+	// Repricing reserves only the difference; unaffordable increases roll back.
+	var policy string
+	if e := f.p.QueryRow(ctx, `SELECT q.commission_policy_id::text FROM delivery_quotes q JOIN delivery_jobs j ON j.quote_id=q.id WHERE j.trip_id=$1::uuid`, id).Scan(&policy); e != nil {
+		t.Fatal(e)
+	}
+	resize := func(amount int64) error {
+		tx, e := f.p.Begin(ctx)
+		if e != nil {
+			return e
+		}
+		defer tx.Rollback(ctx)
+		if e = commission.Reserve(ctx, tx, id, f.driver, policy, amount); e != nil {
+			return e
+		}
+		return tx.Commit(ctx)
+	}
+	if e := resize(50000); e != nil {
+		t.Fatal(e)
+	}
+	if e := resize(51000); !errors.Is(e, commission.ErrInsufficientBalance) {
+		t.Fatalf("unfunded repricing accepted: %v", e)
+	}
+	if e := resize(48000); e != nil {
+		t.Fatal(e)
+	}
+	second := f.book(t)
+	if e := reserve(second); !errors.Is(e, commission.ErrInsufficientBalance) {
+		t.Fatalf("second booking spent held funds: %v", e)
+	}
+	f.assign(t, id)
+	v, e := f.s.Get(ctx, f.owner, id)
+	if e != nil {
+		t.Fatal(e)
+	}
+	a := action(t, f, id, f.driver, "collect", v.PickupCode, f.proof(t, id, "pickup"), 0)
+	if e = f.s.Act(ctx, f.driver, id, a); e != nil {
+		t.Fatal(e)
+	}
+	a = action(t, f, id, f.driver, "start_return", "", "", 0)
+	a.Reason = "Recipient unavailable"
+	if e = f.s.Act(ctx, f.driver, id, a); e != nil {
+		t.Fatal(e)
+	}
+	v, e = f.s.Get(ctx, f.owner, id)
+	if e != nil || v.CollectionKobo != 60000 {
+		t.Fatalf("return collection %+v %v", v, e)
+	}
+	a = action(t, f, id, f.driver, "return", v.ReturnCode, f.proof(t, id, "return"), 0)
+	if e = f.s.Act(ctx, f.driver, id, a); e == nil {
+		t.Fatal("return payment confirmation bypassed")
+	}
+	a.CollectedKobo = 60000
+	if e = f.s.Act(ctx, f.driver, id, a); e != nil {
+		t.Fatal(e)
+	}
+	if e = f.s.Act(ctx, f.driver, id, a); e != nil {
+		t.Fatal(e)
+	}
+	var balance, fee, gross int64
+	if e = f.p.QueryRow(ctx, `SELECT a.balance_kobo,a.commission_reserved_kobo,e.commission_kobo,e.fare_kobo FROM driver_operating_accounts a JOIN driver_trip_earnings e ON e.driver_id=a.driver_id WHERE e.trip_id=$1::uuid`, id).Scan(&balance, &held, &fee, &gross); e != nil || balance != 48000 || held != 0 || fee != 12000 || gross != 60000 {
+		t.Fatalf("balance=%d held=%d fee=%d gross=%d error=%v", balance, held, fee, gross, e)
+	}
+	// Another accepted booking's reservation is released in full before pickup.
+	if _, e = f.p.Exec(ctx, `UPDATE driver_operating_accounts SET balance_kobo=100000 WHERE driver_id=$1::uuid`, f.driver); e != nil {
+		t.Fatal(e)
+	}
+	if e = reserve(second); e != nil {
+		t.Fatal(e)
+	}
+	a = action(t, f, second, f.owner, "cancel", "", "", 0)
+	if e = f.s.Act(ctx, f.owner, second, a); e != nil {
+		t.Fatal(e)
+	}
+	if e = f.p.QueryRow(ctx, `SELECT commission_reserved_kobo FROM driver_operating_accounts WHERE driver_id=$1::uuid`, f.driver).Scan(&held); e != nil || held != 0 {
+		t.Fatalf("cancel retained reservation %d %v", held, e)
+	}
+}
+
+func TestPaymentMethodsChangeForNewBookingsOnly(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	setMethods := func(methods []string) {
+		t.Helper()
+		_, e := f.p.Exec(ctx, `INSERT INTO delivery_rate_policies(market_code,service,size,enabled,base_kobo,per_km_kobo,max_weight_grams,max_distance_meters,minimum_advance_hours,commission_bps,return_earning_bps,payment_methods,created_by,reason)
+ SELECT market_code,service,size,enabled,base_kobo,per_km_kobo,max_weight_grams,max_distance_meters,minimum_advance_hours,commission_bps,return_earning_bps,$2,created_by,'Synthetic payment toggle' FROM delivery_rate_policies WHERE market_code=$1 AND service='express' ORDER BY version DESC LIMIT 1`, f.market, methods)
+		if e != nil {
+			t.Fatal(e)
+		}
+	}
+	setMethods([]string{"cash_on_delivery"})
+	id := f.book(t)
+	stale, e := f.s.Quote(ctx, f.owner, f.draft)
+	if e != nil {
+		t.Fatal(e)
+	}
+	setMethods([]string{"prepaid"})
+	methods, e := f.s.PaymentOptions(ctx, f.draft)
+	if e != nil || len(methods) != 1 || methods[0] != "prepaid" {
+		t.Fatalf("options %v %v", methods, e)
+	}
+	if _, e = f.s.Quote(ctx, f.owner, f.draft); e == nil {
+		t.Fatal("disabled cash quoted")
+	}
+	if _, e = f.s.Book(ctx, f.owner, stale.ID); e == nil {
+		t.Fatal("stale cash quote booked")
+	}
+	v, e := f.s.Get(ctx, f.owner, id)
+	if e != nil || v.PaymentMethod != "cash_on_delivery" {
+		t.Fatalf("existing booking changed %+v %v", v, e)
+	}
+	f.draft.PaymentMethod = "prepaid"
+	quote, e := f.s.Quote(ctx, f.owner, f.draft)
+	if e != nil || quote.PaymentMethod != "prepaid" {
+		t.Fatalf("prepaid not enabled %+v %v", quote, e)
+	}
+	prepaid, e := f.s.Book(ctx, f.owner, quote.ID)
+	if e != nil {
+		t.Fatal(e)
+	}
+	setMethods([]string{"cash_on_delivery"})
+	v, e = f.s.Get(ctx, f.owner, prepaid)
+	if e != nil || v.Stage != "awaiting_payment" || v.PaymentMethod != "prepaid" {
+		t.Fatalf("existing payment terms changed %+v %v", v, e)
+	}
+	if _, e = f.s.Quote(ctx, f.owner, f.draft); e == nil {
+		t.Fatal("disabled prepaid quoted")
 	}
 }

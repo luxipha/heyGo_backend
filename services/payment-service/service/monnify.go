@@ -41,6 +41,28 @@ type VerifiedTransaction struct {
 	PaymentMethod        string      `json:"paymentMethod"`
 }
 
+// Monnify transaction queries use currency on some responses and currencyCode
+// on others. Normalize both into the field consumed by every payment verifier.
+func (v *VerifiedTransaction) UnmarshalJSON(data []byte) error {
+	type transaction VerifiedTransaction
+	var decoded struct {
+		transaction
+		Currency string `json:"currency"`
+	}
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	if decoded.Currency != "" && decoded.CurrencyCode != "" &&
+		!strings.EqualFold(decoded.Currency, decoded.CurrencyCode) {
+		return fmt.Errorf("Monnify transaction has conflicting currencies")
+	}
+	if decoded.CurrencyCode == "" {
+		decoded.CurrencyCode = decoded.Currency
+	}
+	*v = VerifiedTransaction(decoded.transaction)
+	return nil
+}
+
 type VerifiedBankAccount struct {
 	AccountNumber string `json:"accountNumber"`
 	AccountName   string `json:"accountName"`

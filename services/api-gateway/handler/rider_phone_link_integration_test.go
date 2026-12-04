@@ -135,6 +135,10 @@ func TestRiderPhoneLinkAndBookingReadiness(t *testing.T) {
 	if w = confirm(owner, code); w.Code != 401 {
 		t.Fatal("replay", w.Code)
 	}
+	if w = call(owner, "GET", "/rider/booking-eligibility", "", ""); w.Code != 200 || !strings.Contains(w.Body.String(), `"missing":["name"]`) {
+		t.Fatal("name required", w.Body.String())
+	}
+	exec(`INSERT INTO rider_profiles(rider_id,display_name)VALUES($1::uuid,'Ada')`, owner)
 	if w = call(owner, "GET", "/rider/booking-eligibility", "", ""); w.Code != 200 || !strings.Contains(w.Body.String(), `"ready":true`) {
 		t.Fatal("verified readiness", w.Body.String())
 	}

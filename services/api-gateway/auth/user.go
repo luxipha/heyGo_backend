@@ -66,26 +66,24 @@ func (s *PostgresUserStore) UpsertIdentity(ctx context.Context, identity shareda
 	var providerScore, consumerScore *int
 	var providerStatus, consumerStatus string
 	var trustUpdatedAt *time.Time
-	var trustPolicy string
+	var providerPolicy, consumerPolicy string
 	var storedProviderScore, storedConsumerScore *int
 	if identity.TrustCapacity != nil && !identity.TrustCapacity.CalculatedAt.IsZero() {
 		trustUpdatedAt = &identity.TrustCapacity.CalculatedAt
 		if identity.TrustCapacity.Provider != nil {
 			providerScore = &identity.TrustCapacity.Provider.Score
 			providerStatus = identity.TrustCapacity.Provider.Status
-			trustPolicy = identity.TrustCapacity.Provider.PolicyVersion
+			providerPolicy = identity.TrustCapacity.Provider.PolicyVersion
 		}
 		if identity.TrustCapacity.Consumer != nil {
 			consumerScore = &identity.TrustCapacity.Consumer.Score
 			consumerStatus = identity.TrustCapacity.Consumer.Status
-			if trustPolicy == "" {
-				trustPolicy = identity.TrustCapacity.Consumer.PolicyVersion
-			}
+			consumerPolicy = identity.TrustCapacity.Consumer.PolicyVersion
 		}
 	}
 	err := s.pool.QueryRow(ctx, `
-		INSERT INTO users (id, casper_id_user_id, human_id, roles, verified, kyc_tier, provider_trust_score, consumer_trust_score, provider_trust_status, consumer_trust_status, trust_score_updated_at, trust_score_policy_version, created_at, updated_at)
-		VALUES ($1, $2, $3, '{}'::TEXT[], $4, NULLIF($5, ''), $6, $7, NULLIF($8, ''), NULLIF($9, ''), $10, NULLIF($11, ''), $12, $12)
+		INSERT INTO users (id, casper_id_user_id, human_id, roles, verified, kyc_tier, provider_trust_score, consumer_trust_score, provider_trust_status, consumer_trust_status, trust_score_updated_at, trust_score_policy_version, consumer_trust_policy_version, created_at, updated_at)
+		VALUES ($1, $2, $3, '{}'::TEXT[], $4, NULLIF($5, ''), $6, $7, NULLIF($8, ''), NULLIF($9, ''), $10, NULLIF($11, ''), NULLIF($12, ''), $13, $13)
 		ON CONFLICT (human_id) DO UPDATE SET
 			casper_id_user_id = EXCLUDED.casper_id_user_id,
 			verified = EXCLUDED.verified,
@@ -95,12 +93,13 @@ func (s *PostgresUserStore) UpsertIdentity(ctx context.Context, identity shareda
 			provider_trust_status = COALESCE(EXCLUDED.provider_trust_status, users.provider_trust_status),
 			consumer_trust_status = COALESCE(EXCLUDED.consumer_trust_status, users.consumer_trust_status),
 			trust_score_updated_at = COALESCE(EXCLUDED.trust_score_updated_at, users.trust_score_updated_at),
-			trust_score_policy_version = COALESCE(EXCLUDED.trust_score_policy_version, users.trust_score_policy_version),
+			trust_score_policy_version = CASE WHEN EXCLUDED.provider_trust_score IS NOT NULL THEN EXCLUDED.trust_score_policy_version ELSE users.trust_score_policy_version END,
+			consumer_trust_policy_version = CASE WHEN EXCLUDED.consumer_trust_score IS NOT NULL THEN EXCLUDED.consumer_trust_policy_version ELSE users.consumer_trust_policy_version END,
 			updated_at = EXCLUDED.updated_at
 		WHERE users.active=TRUE
-		RETURNING id::TEXT, COALESCE(human_id,''), roles, verified, COALESCE(kyc_tier, ''), provider_trust_score, consumer_trust_score, COALESCE(provider_trust_status,''), COALESCE(consumer_trust_status,''), trust_score_updated_at, COALESCE(trust_score_policy_version, '')`,
-		uuid.New(), identity.Subject, identity.HumanID, identity.Verified, identity.KYCTier, providerScore, consumerScore, providerStatus, consumerStatus, trustUpdatedAt, trustPolicy, time.Now().UTC(),
-	).Scan(&user.ID, &user.HumanID, &user.Roles, &user.Verified, &user.KYCTier, &storedProviderScore, &storedConsumerScore, &providerStatus, &consumerStatus, &trustUpdatedAt, &trustPolicy)
+		RETURNING id::TEXT, COALESCE(human_id,''), roles, verified, COALESCE(kyc_tier, ''), provider_trust_score, consumer_trust_score, COALESCE(provider_trust_status,''), COALESCE(consumer_trust_status,''), trust_score_updated_at, COALESCE(trust_score_policy_version, ''), COALESCE(consumer_trust_policy_version, '')`,
+		uuid.New(), identity.Subject, identity.HumanID, identity.Verified, identity.KYCTier, providerScore, consumerScore, providerStatus, consumerStatus, trustUpdatedAt, providerPolicy, consumerPolicy, time.Now().UTC(),
+	).Scan(&user.ID, &user.HumanID, &user.Roles, &user.Verified, &user.KYCTier, &storedProviderScore, &storedConsumerScore, &providerStatus, &consumerStatus, &trustUpdatedAt, &providerPolicy, &consumerPolicy)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			var active bool
@@ -124,10 +123,10 @@ func (s *PostgresUserStore) UpsertIdentity(ctx context.Context, identity shareda
 		}
 	}
 	if storedProviderScore != nil {
-		user.ProviderTrust = &TrustSnapshot{Score: *storedProviderScore, Status: providerStatus, CalculatedAt: trustUpdatedAtOrZero(trustUpdatedAt), PolicyVersion: trustPolicy}
+		user.ProviderTrust = &TrustSnapshot{Score: *storedProviderScore, Status: providerStatus, CalculatedAt: trustUpdatedAtOrZero(trustUpdatedAt), PolicyVersion: providerPolicy}
 	}
 	if storedConsumerScore != nil {
-		user.ConsumerTrust = &TrustSnapshot{Score: *storedConsumerScore, Status: consumerStatus, CalculatedAt: trustUpdatedAtOrZero(trustUpdatedAt), PolicyVersion: trustPolicy}
+		user.ConsumerTrust = &TrustSnapshot{Score: *storedConsumerScore, Status: consumerStatus, CalculatedAt: trustUpdatedAtOrZero(trustUpdatedAt), PolicyVersion: consumerPolicy}
 	}
 	return user, nil
 }
@@ -219,18 +218,18 @@ func (s *PostgresUserStore) readUser(ctx context.Context, predicate string, valu
 	var providerScore, consumerScore *int
 	var providerStatus, consumerStatus string
 	var trustUpdatedAt *time.Time
-	var trustPolicy string
+	var providerPolicy, consumerPolicy string
 	err := s.pool.QueryRow(ctx, `SELECT u.id::TEXT,COALESCE(u.human_id,''),COALESCE(u.casper_id_user_id,''),COALESCE(u.phone_e164,''),u.phone_verified_at,
 		COALESCE(u.email,''),u.email_verified,u.roles,u.verified,COALESCE(u.kyc_tier,''),
 		u.provider_trust_score,u.consumer_trust_score,COALESCE(u.provider_trust_status,''),COALESCE(u.consumer_trust_status,''),
-		u.trust_score_updated_at,COALESCE(u.trust_score_policy_version,''),
+		u.trust_score_updated_at,COALESCE(u.trust_score_policy_version,''),COALESCE(u.consumer_trust_policy_version,''),
 		CASE WHEN 'rider'=ANY(u.roles) AND NOT ('driver'=ANY(u.roles)) THEN COALESCE((SELECT p.display_name FROM rider_profiles p WHERE p.rider_id=u.id),'')
 		ELSE COALESCE((SELECT p.display_name FROM driver_profiles p WHERE p.driver_id=u.id),'') END,
 		COALESCE((SELECT p.display_name FROM rider_profiles p WHERE p.rider_id=u.id),'')
 		FROM users u WHERE `+predicate+` AND u.active=TRUE`, value).Scan(
 		&user.ID, &user.HumanID, &user.CasperSubject, &user.Phone, &phoneVerifiedAt, &user.Email, &user.EmailVerified,
 		&user.Roles, &user.Verified, &user.KYCTier, &providerScore, &consumerScore,
-		&providerStatus, &consumerStatus, &trustUpdatedAt, &trustPolicy, &user.Name, &user.RiderName,
+		&providerStatus, &consumerStatus, &trustUpdatedAt, &providerPolicy, &consumerPolicy, &user.Name, &user.RiderName,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return User{}, ErrAccountDeactivated
@@ -240,10 +239,10 @@ func (s *PostgresUserStore) readUser(ctx context.Context, predicate string, valu
 	}
 	user.PhoneVerified = phoneVerifiedAt != nil
 	if providerScore != nil {
-		user.ProviderTrust = &TrustSnapshot{Score: *providerScore, Status: providerStatus, CalculatedAt: trustUpdatedAtOrZero(trustUpdatedAt), PolicyVersion: trustPolicy}
+		user.ProviderTrust = &TrustSnapshot{Score: *providerScore, Status: providerStatus, CalculatedAt: trustUpdatedAtOrZero(trustUpdatedAt), PolicyVersion: providerPolicy}
 	}
 	if consumerScore != nil {
-		user.ConsumerTrust = &TrustSnapshot{Score: *consumerScore, Status: consumerStatus, CalculatedAt: trustUpdatedAtOrZero(trustUpdatedAt), PolicyVersion: trustPolicy}
+		user.ConsumerTrust = &TrustSnapshot{Score: *consumerScore, Status: consumerStatus, CalculatedAt: trustUpdatedAtOrZero(trustUpdatedAt), PolicyVersion: consumerPolicy}
 	}
 	return user, nil
 }

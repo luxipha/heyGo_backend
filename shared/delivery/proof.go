@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"github.com/google/uuid"
@@ -103,16 +104,23 @@ func (s *Service) verifyUpload(ctx context.Context, actor, id, upload string) er
 // Public tracking uses a high-entropy bearer capability. It intentionally omits
 // names, full addresses, telephone numbers, private files and handover codes.
 func (s *Service) Track(ctx context.Context, token string) (map[string]any, error) {
-	if len(token) != 64 {
-		return nil, fail(404, "tracking_not_found")
+	normalized, readable := normalizeTrackingToken(token)
+	legacy := false
+	switch len(token) {
+	case 64:
+		_, e := hex.DecodeString(token)
+		legacy = e == nil
+	case 12:
+		b, e := base64.RawURLEncoding.DecodeString(token)
+		legacy = e == nil && len(b) == 9
 	}
-	if _, e := hex.DecodeString(token); e != nil {
+	if !legacy && !readable {
 		return nil, fail(404, "tracking_not_found")
 	}
 	var id, stage, tripstatus string
 	var at time.Time
 	var rev int64
-	e := s.Pool.QueryRow(ctx, `SELECT j.trip_id::text,j.stage,t.status,j.pickup_at,j.version+t.version FROM delivery_jobs j JOIN trips t ON t.id=j.trip_id WHERE j.tracking_hash=$1 AND j.created_at>now()-INTERVAL '60 days'`, digest(token)).Scan(&id, &stage, &tripstatus, &at, &rev)
+	e := s.Pool.QueryRow(ctx, `SELECT j.trip_id::text,j.stage,t.status,j.pickup_at,j.version+t.version FROM delivery_jobs j JOIN trips t ON t.id=j.trip_id WHERE (($2::boolean AND (j.tracking_hash=$1 OR j.short_tracking_hash=$1)) OR ($4::boolean AND j.readable_tracking_hash=$3)) AND j.created_at>now()-INTERVAL '60 days'`, digest(token), legacy, digest(normalized), readable).Scan(&id, &stage, &tripstatus, &at, &rev)
 	if errors.Is(e, pgx.ErrNoRows) {
 		return nil, fail(404, "tracking_not_found")
 	}
@@ -132,7 +140,7 @@ func (s *Service) RequestCode(ctx context.Context, actor, id, phase string) erro
 		return fail(400, "invalid_delivery_code_request")
 	}
 	if s.SMS == nil {
-		return ErrUnavailable
+		return fail(503, "delivery_sms_unavailable")
 	}
 	tx, e := s.Pool.Begin(ctx)
 	if e != nil {
@@ -186,7 +194,7 @@ func (s *Service) RequestCode(ctx context.Context, actor, id, phase string) erro
 		return e
 	}
 	if e = s.SMS.SendOTP(ctx, phone, code); e != nil {
-		return ErrUnavailable
+		return fail(503, "delivery_sms_unavailable")
 	}
 	_, e = s.Pool.Exec(ctx, `UPDATE delivery_code_requests SET provider_accepted=true WHERE id=$1::uuid`, request)
 	return e
@@ -220,9 +228,23 @@ func (s *Service) ResetCode(ctx context.Context, actor, id, phase, request strin
 	if rev != revision {
 		return fail(409, "delivery_changed")
 	}
+	var previousSecret []byte
+	if e = tx.QueryRow(ctx, `SELECT `+phase+`_secret FROM delivery_jobs WHERE trip_id=$1::uuid`, id).Scan(&previousSecret); e != nil {
+		return e
+	}
+	previous, e := open(s.Key, id, phase, previousSecret)
+	if e != nil {
+		return e
+	}
 	code, e := randomCode()
 	if e != nil {
 		return e
+	}
+	for code == previous {
+		code, e = randomCode()
+		if e != nil {
+			return e
+		}
 	}
 	secret, e := seal(s.Key, id, phase, code)
 	if e != nil {

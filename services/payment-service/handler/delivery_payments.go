@@ -168,6 +168,15 @@ func verifyPersistedDeliveryPayment(ctx context.Context, pool *pgxpool.Pool, ver
 		return nil, &verificationProblem{409, "payment_verification_mismatch"}
 	}
 	if strings.ToUpper(v.PaymentStatus) != "PAID" {
+		switch strings.ToUpper(v.PaymentStatus) {
+		case "FAILED", "CANCELLED", "EXPIRED":
+			// Keep reconciliation eligible: a later verified payment must
+			// still be accounted for, including after booking cancellation.
+			if _, err := pool.Exec(ctx, `UPDATE delivery_payments SET status='failed',updated_at=now() WHERE trip_id=$1::uuid AND status IN('pending','failed')`, id); err != nil {
+				return nil, &verificationProblem{503, "payment_unavailable"}
+			}
+			return gin.H{"status": "failed", "providerVerified": false}, nil
+		}
 		return gin.H{"status": "pending", "providerVerified": false}, nil
 	}
 	if pe != nil || paid != expected {
@@ -192,7 +201,7 @@ func verifyPersistedDeliveryPayment(ctx context.Context, pool *pgxpool.Pool, ver
 	return gin.H{"status": "paid", "providerVerified": true}, nil
 }
 func ReconcileDeliveryPaymentsOnce(ctx context.Context, pool *pgxpool.Pool, verifier tripVerifier) error {
-	rows, e := pool.Query(ctx, `SELECT payment_reference FROM delivery_payments WHERE status='pending' AND updated_at<now()-INTERVAL '30 seconds' ORDER BY updated_at LIMIT 20`)
+	rows, e := pool.Query(ctx, `SELECT payment_reference FROM delivery_payments WHERE status IN('pending','failed') AND updated_at<now()-INTERVAL '30 seconds' ORDER BY updated_at LIMIT 20`)
 	if e != nil {
 		return e
 	}

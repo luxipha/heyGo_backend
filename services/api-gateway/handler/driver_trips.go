@@ -99,6 +99,10 @@ func (a *driverAPI) tripDetail(ctx *gin.Context) {
 		driverError(ctx, http.StatusServiceUnavailable, "trip_unavailable", "Trip is unavailable")
 		return
 	}
+	if trip.Rider != nil && trip.Rider.PhotoKey != "" && a.files != nil {
+		trip.Rider.PhotoURL, _ = a.files.PresignGet(ctx.Request.Context(), trip.Rider.PhotoKey, 5*time.Minute)
+	}
+
 	if err := a.pool.QueryRow(ctx.Request.Context(), `SELECT ride_preferences,preferences_revision,guest_name,CASE WHEN status IN ('accepted','arrived','started') THEN guest_phone ELSE '' END,pickup_note,stops,route_revision,version FROM trips WHERE id=$1::uuid AND assigned_driver_id=$2::uuid`, trip.ID, driverID(ctx)).Scan(&trip.RidePreferences, &trip.PreferencesRevision, &trip.GuestName, &trip.GuestPhone, &trip.PickupNote, &trip.Stops, &trip.RouteRevision, &trip.Version); err != nil {
 		accountError(ctx)
 		return

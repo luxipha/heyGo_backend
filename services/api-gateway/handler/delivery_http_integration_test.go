@@ -85,6 +85,11 @@ func TestDeliveryRegisteredHTTPAuthorizationAndFinancePolicy(t *testing.T) {
 			t.Fatalf("%s %s got %d want %d: %s", method, path, w.Code, want, w.Body.String())
 		}
 	}
+	call("GET", "/recipient/deliveries", "", false, false, false, 401)
+	call("GET", "/recipient/deliveries", "", true, false, false, 200)
+	call("GET", "/recipient/deliveries/"+uuid.NewString(), "", true, false, false, 404)
+	call("POST", "/recipient/deliveries/"+uuid.NewString()+"/rating", `{"rating":4}`, false, false, false, 401)
+	call("POST", "/recipient/deliveries/"+uuid.NewString()+"/rating", `{"rating":4}`, true, false, false, 404)
 	call("GET", "/rider/deliveries", "", false, false, false, 401)
 	call("GET", "/rider/deliveries", "", true, false, false, 200)
 	call("GET", "/driver/deliveries", "", true, false, false, 200)
@@ -93,12 +98,18 @@ func TestDeliveryRegisteredHTTPAuthorizationAndFinancePolicy(t *testing.T) {
 	call("POST", "/rider/deliveries/quotes", `{"unknown":true}`, true, false, false, 400)
 	call("GET", "/rider/deliveries/"+uuid.NewString(), "", true, false, false, 404)
 	call("GET", "/delivery-tracking", "", false, false, false, 404)
-	policy := `{"marketCode":"HTTP_DELIVERY_` + uuid.NewString() + `","service":"express","size":"small","enabled":false,"baseKobo":100000,"perKmKobo":10000,"maxWeightGrams":10000,"maxDistanceMeters":50000,"minimumAdvanceHours":72,"commissionBps":0,"returnEarningBps":2500,"paymentMethods":["prepaid"],"reason":"Synthetic finance policy"}`
+	policy := `{"marketCode":"HTTP_DELIVERY_` + uuid.NewString() + `","service":"express","size":"small","enabled":false,"baseKobo":100000,"perKmKobo":10000,"maxWeightGrams":10000,"maxDistanceMeters":50000,"minimumAdvanceHours":72,"commissionBps":0,"returnEarningBps":2500,"paymentMethods":["cash_on_delivery"],"reason":"Synthetic finance policy"}`
 	call("GET", "/admin/pricing/logistics", "", false, false, false, 401)
 	call("PUT", "/admin/pricing/logistics", policy, false, true, false, 403)
 	call("PUT", "/admin/pricing/logistics", policy, false, true, true, 200)
 	call("PUT", "/admin/pricing/logistics", policy, false, true, true, 409)
 	call("GET", "/admin/pricing/logistics", "", false, true, false, 200)
+	commissionBody := `{"service":"logistics.express","marketCode":"COMMISSION_HTTP_` + uuid.NewString() + `","enabled":true,"commissionBps":1500,"cancellationBeforePickupBps":0,"returnFareBps":2500,"reason":"Synthetic commission policy"}`
+	call("GET", "/admin/pricing/commissions", "", false, false, false, 401)
+	call("PUT", "/admin/pricing/commissions", commissionBody, false, true, false, 403)
+	call("PUT", "/admin/pricing/commissions", commissionBody, false, true, true, 200)
+	call("PUT", "/admin/pricing/commissions", commissionBody, false, true, true, 409)
+	call("GET", "/admin/pricing/commissions", "", false, true, false, 200)
 	call("GET", "/admin/deliveries", "", false, true, false, 200)
 	call("GET", "/admin/deliveries/"+uuid.NewString(), "", false, true, false, 404)
 	call("PUT", "/admin/settings/logistics-sms", `{"templateCode":"test"}`, false, true, true, 403)

@@ -66,6 +66,7 @@ func registerHeroesRoutes(r *gin.Engine, pool *pgxpool.Pool) *heroesAPI {
 	g.GET("/stages", a.stages)
 	g.GET("/drivers", a.drivers)
 	g.POST("/drivers", a.addDriver)
+	g.GET("/drivers/:id", a.driverDetail)
 	g.GET("/wallet", a.wallet)
 	g.POST("/bank-account", a.saveBank)
 	g.GET("/leaderboard", a.leaderboard)
@@ -162,22 +163,27 @@ func (a *heroesAPI) addDriver(c *gin.Context) {
 	heroData(c, gin.H{"saved": true})
 }
 func (a *heroesAPI) drivers(c *gin.Context) {
-	rows, err := a.pool.Query(c.Request.Context(), `SELECT r.id::text,COALESCE(NULLIF(l.name,''),NULLIF(dp.display_name,''),'Driver'),COALESCE(u.phone_e164,''),r.claimed_at,p.trip_target,p.reward_kobo,p.enabled,r.qualified_at IS NOT NULL,COALESCE(e.eligible_to_drive,false),CASE WHEN a.id IS NOT NULL THEN `+referrals.ProgressSQL+` ELSE (SELECT count(*)FROM trips t WHERE t.assigned_driver_id=r.driver_id AND t.status='completed' AND t.created_at>=r.claimed_at AND t.rider_id<>r.driver_id AND NOT EXISTS(SELECT 1 FROM simulation_participants s WHERE s.actor_user_id=t.rider_id)) END FROM heroes_all_referrals r LEFT JOIN referral_attributions a ON a.id=r.id JOIN users u ON u.id=r.driver_id JOIN heroes_all_policies p ON p.id=r.policy_id LEFT JOIN heroes_driver_leads l ON l.hero_id=r.hero_id AND l.phone=u.phone_e164 LEFT JOIN driver_profiles dp ON dp.driver_id=u.id LEFT JOIN driver_eligibility e ON e.driver_id=u.id WHERE r.hero_id=$1::uuid ORDER BY r.claimed_at DESC LIMIT 200`, heroID(c))
+	rows, err := a.pool.Query(c.Request.Context(), `SELECT r.id::text,r.driver_id::text,COALESCE(NULLIF(l.name,''),NULLIF(dp.display_name,''),'Driver'),COALESCE(u.phone_e164,''),r.claimed_at,p.trip_target,p.reward_kobo,p.enabled,r.qualified_at IS NOT NULL,COALESCE(e.eligible_to_drive,false),CASE WHEN a.id IS NOT NULL THEN `+referrals.ProgressSQL+` ELSE (SELECT count(*)FROM trips t WHERE t.assigned_driver_id=r.driver_id AND t.status='completed' AND t.created_at>=r.claimed_at AND t.rider_id<>r.driver_id AND NOT EXISTS(SELECT 1 FROM simulation_participants s WHERE s.actor_user_id=t.rider_id)) END FROM heroes_all_referrals r LEFT JOIN referral_attributions a ON a.id=r.id JOIN users u ON u.id=r.driver_id JOIN heroes_all_policies p ON p.id=r.policy_id LEFT JOIN heroes_driver_leads l ON l.hero_id=r.hero_id AND l.phone=u.phone_e164 LEFT JOIN driver_profiles dp ON dp.driver_id=u.id LEFT JOIN driver_eligibility e ON e.driver_id=u.id WHERE r.hero_id=$1::uuid ORDER BY r.claimed_at DESC LIMIT 200`, heroID(c))
 	if err != nil {
 		heroFailure(c)
 		return
 	}
 	items := make([]gin.H, 0)
+	// Drivers still registering, by position in items, for the list's checklist line.
+	registering := map[int]string{}
 	for rows.Next() {
-		var id, name, phone string
+		var id, driver, name, phone string
 		var joined time.Time
 		var target, trips int
 		var reward int64
 		var enabled, credited, onboarded bool
-		if err = rows.Scan(&id, &name, &phone, &joined, &target, &reward, &enabled, &credited, &onboarded, &trips); err != nil {
+		if err = rows.Scan(&id, &driver, &name, &phone, &joined, &target, &reward, &enabled, &credited, &onboarded, &trips); err != nil {
 			rows.Close()
 			heroFailure(c)
 			return
+		}
+		if !onboarded {
+			registering[len(items)] = driver
 		}
 		items = append(items, gin.H{"id": id, "name": name, "phone": maskHeroPhone(phone), "joinedAt": joined, "tripTarget": target, "trips": trips, "rewardKobo": reward, "rewardsEnabled": enabled, "credited": credited, "onboarded": onboarded, "linked": true})
 	}
@@ -186,6 +192,16 @@ func (a *heroesAPI) drivers(c *gin.Context) {
 	if err != nil {
 		heroFailure(c)
 		return
+	}
+	for index, driver := range registering {
+		requirements, err := a.driverRequirements(c.Request.Context(), driver)
+		if err != nil {
+			heroFailure(c)
+			return
+		}
+		if requirements != nil {
+			items[index]["requirements"] = requirements
+		}
 	}
 	leads, err := a.pool.Query(c.Request.Context(), `SELECT l.id::text,l.name,l.phone,l.created_at FROM heroes_driver_leads l WHERE l.hero_id=$1::uuid AND NOT EXISTS(SELECT 1 FROM heroes_all_referrals r JOIN users u ON u.id=r.driver_id WHERE r.hero_id=l.hero_id AND u.phone_e164=l.phone)ORDER BY l.created_at DESC LIMIT 200`, heroID(c))
 	if err != nil {

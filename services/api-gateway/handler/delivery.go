@@ -3,20 +3,29 @@ package handler
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/pgxpool"
 	gatewayauth "github.com/luxipha/heyGo_backend/services/api-gateway/auth"
 	triprepo "github.com/luxipha/heyGo_backend/services/trip-service/repo"
+	"github.com/luxipha/heyGo_backend/shared/commission"
 	"github.com/luxipha/heyGo_backend/shared/delivery"
 	"github.com/luxipha/heyGo_backend/shared/geo"
 	"github.com/luxipha/heyGo_backend/shared/storage"
 	"io"
+	"log"
 	"net/http"
+	"os"
+	"strings"
 )
 
 func deliveryResult(c *gin.Context, v any, e error) {
 	c.Header("Cache-Control", "no-store")
 	if e != nil {
+		if errors.Is(e, commission.ErrInsufficientBalance) {
+			driverError(c, 409, "commission_balance_insufficient", "Top up your Operating Balance before accepting this delivery.")
+			return
+		}
 		var p *delivery.Problem
 		if errors.As(e, &p) {
 			message := "This delivery action is unavailable. Refresh the delivery and try again."
@@ -31,6 +40,29 @@ func deliveryResult(c *gin.Context, v any, e error) {
 				message = "Please wait before trying again."
 			}
 			switch p.Code {
+			case "delivery_change_after_pickup":
+				message = "This package has already been picked up. Contact support to request a change."
+			case "delivery_change_unavailable", "delivery_change_unavailable_after_acceptance", "delivery_reschedule_unavailable":
+				message = "This delivery can no longer be edited. Contact support to request a change."
+			case "delivery_advance_required":
+				message = "Choose a later pickup time with the required notice."
+				if p.MinimumAdvanceHours > 0 {
+					message = fmt.Sprintf("Choose a pickup time at least %d hours ahead.", p.MinimumAdvanceHours)
+				}
+			case "delivery_route_not_supported":
+				message = "We can’t deliver on this route. Try a different pickup or drop-off."
+			case "tracking_recipient_mismatch":
+				message = "Use the recipient phone number given to the sender."
+			case "delivery_commission_policy_required":
+				message = "Package delivery is temporarily unavailable. Please try again later."
+			case "delivery_payment_not_started":
+				message = "Start payment with Pay before checking its status."
+			case "delivery_payment_method_unavailable":
+				message = "That payment method isn't available for this delivery."
+			case "delivery_package_not_supported":
+				message = "This package exceeds the delivery service's supported weight."
+			case "delivery_sms_unavailable":
+				message = "SMS is currently unavailable. Please try again later."
 			case "delivery_code_incorrect":
 				message = "That code does not match. Ask for the current code."
 			case "delivery_code_locked":
@@ -49,6 +81,7 @@ func deliveryResult(c *gin.Context, v any, e error) {
 			driverError(c, p.Status, p.Code, message)
 			return
 		}
+		log.Printf("delivery unexpected error route=%s delivery=%s error=%v", c.FullPath(), c.Param("deliveryID"), e)
 		driverError(c, 503, "delivery_unavailable", "Delivery is temporarily unavailable. Refresh its status before trying again.")
 		return
 	}
@@ -73,18 +106,33 @@ func registerDeliveryRoutes(public *gin.Engine, authenticated *gin.RouterGroup, 
 	if sms == nil {
 		sms = &configuredDeliverySMS{pool: pool, key: config.ResendSecretKey}
 	}
-	s := &delivery.Service{Pool: pool, Routes: geo.DatabaseRoutes{Pool: pool}, Files: files, Key: config.ResendSecretKey, SMS: sms}
-	public.GET("/delivery-tracking", func(c *gin.Context) {
-		token := c.GetHeader("Authorization")
-		const prefix = "Bearer "
-		if len(token) < len(prefix) || token[:len(prefix)] != prefix {
-			deliveryResult(c, nil, &delivery.Problem{Status: 404, Code: "tracking_not_found"})
+	trackingOrigin := strings.TrimSpace(os.Getenv("DELIVERY_TRACKING_ORIGIN"))
+	if trackingOrigin == "" && os.Getenv("K_SERVICE") != "" {
+		trackingOrigin = "https://heygo.ng"
+	}
+	s := &delivery.Service{TrackingOrigin: trackingOrigin, Pool: pool, Routes: geo.DatabaseRoutes{Pool: pool}, Files: files, Key: config.ResendSecretKey, SMS: sms}
+	registerDeliveryTrackingWeb(public, s)
+	registerDeliveryWebVerification(public, s, config)
+
+	r := authenticated.Group("/rider/deliveries", gatewayauth.RequireRole("rider"))
+	r.GET("/banks", func(c *gin.Context) {
+		var response struct {
+			Data []map[string]string `json:"data"`
+		}
+		if err := paymentInternalRequest(c.Request.Context(), "/internal/hero-transfers", map[string]string{"action": "banks"}, &response); err != nil {
+			driverError(c, 503, "banks_unavailable", "Banks are unavailable. Try again shortly.")
 			return
 		}
-		v, e := s.Track(c.Request.Context(), token[len(prefix):])
-		deliveryResult(c, v, e)
+		heroData(c, gin.H{"items": response.Data})
 	})
-	r := authenticated.Group("/rider/deliveries", gatewayauth.RequireRole("rider"))
+	r.POST("/payment-options", func(c *gin.Context) {
+		var d delivery.Draft
+		if !deliveryBody(c, &d) {
+			return
+		}
+		methods, e := s.PaymentOptions(c.Request.Context(), d)
+		deliveryResult(c, gin.H{"paymentMethods": methods}, e)
+	})
 	r.POST("/package-uploads", func(c *gin.Context) {
 		var b delivery.UploadRequest
 		if !deliveryBody(c, &b) {
@@ -171,8 +219,13 @@ func registerDeliveryRoutes(public *gin.Engine, authenticated *gin.RouterGroup, 
 		name := action
 		r.POST("/:deliveryID/payment/"+name, func(c *gin.Context) {
 			id := c.Param("deliveryID")
-			if _, e := s.Get(c.Request.Context(), deliveryActor(c), id); e != nil {
+			snapshot, e := s.Get(c.Request.Context(), deliveryActor(c), id)
+			if e != nil {
 				deliveryResult(c, nil, e)
+				return
+			}
+			if name == "refresh" && snapshot.PaymentStatus == "not_started" {
+				deliveryResult(c, nil, &delivery.Problem{Status: 409, Code: "delivery_payment_not_started"})
 				return
 			}
 			var b struct {
@@ -188,7 +241,7 @@ func registerDeliveryRoutes(public *gin.Engine, authenticated *gin.RouterGroup, 
 			var out struct {
 				Data map[string]any `json:"data"`
 			}
-			e := paymentInternalRequest(c.Request.Context(), "/internal/delivery-payments/"+name, gin.H{"tripId": id, "riderId": deliveryActor(c)}, &out)
+			e = paymentInternalRequest(c.Request.Context(), "/internal/delivery-payments/"+name, gin.H{"tripId": id, "riderId": deliveryActor(c)}, &out)
 			deliveryResult(c, out.Data, e)
 		})
 	}
@@ -236,6 +289,24 @@ func registerDeliveryRoutes(public *gin.Engine, authenticated *gin.RouterGroup, 
 		}
 		e := s.RequestCode(c.Request.Context(), deliveryActor(c), c.Param("deliveryID"), b.Phase)
 		deliveryResult(c, gin.H{"providerAccepted": e == nil}, e)
+	})
+	authenticated.GET("/recipient/deliveries", func(c *gin.Context) {
+		v, e := s.RecipientList(c.Request.Context(), deliveryActor(c))
+		deliveryResult(c, gin.H{"items": v}, e)
+	})
+	authenticated.GET("/recipient/deliveries/:deliveryID/contact", func(c *gin.Context) {
+		v, e := s.RecipientContact(c.Request.Context(), deliveryActor(c), c.Param("deliveryID"))
+		deliveryResult(c, v, e)
+	})
+	authenticated.POST("/recipient/deliveries/:deliveryID/rating", func(c *gin.Context) {
+		var b struct {
+			Rating int `json:"rating"`
+		}
+		if !deliveryBody(c, &b) {
+			return
+		}
+		e := s.RecipientRate(c.Request.Context(), deliveryActor(c), c.Param("deliveryID"), b.Rating)
+		deliveryResult(c, gin.H{"saved": e == nil}, e)
 	})
 	authenticated.GET("/recipient/deliveries/:deliveryID", func(c *gin.Context) {
 		v, e := s.Recipient(c.Request.Context(), deliveryActor(c), c.Param("deliveryID"))

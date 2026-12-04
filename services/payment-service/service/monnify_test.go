@@ -142,14 +142,34 @@ func TestMonnifyVerifyTransactionUsesEncodedReference(t *testing.T) {
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"requestSuccessful": true, "responseBody": map[string]any{
-			"transactionReference": "MNFY|1", "paymentReference": "heygo-ob-1", "paymentStatus": "PAID", "currencyCode": "NGN", "amountPaid": 50,
+			"transactionReference": "MNFY|1", "paymentReference": "heygo-ob-1", "paymentStatus": "PAID", "currency": "NGN", "amountPaid": 50,
 		}})
 	}))
 	defer server.Close()
 	client := NewMonnifyClient(&types.PaymentConfig{BaseURL: server.URL, APIKey: "key", SecretKey: "secret"})
 	verified, err := client.VerifyTransaction(context.Background(), "MNFY|1")
-	if err != nil || verified.PaymentStatus != "PAID" || verified.AmountPaid.String() != "50" {
+	if err != nil || verified.PaymentStatus != "PAID" || verified.AmountPaid.String() != "50" || verified.CurrencyCode != "NGN" {
 		t.Fatalf("unexpected verification result: %#v, %v", verified, err)
+	}
+}
+
+func TestVerifiedTransactionCurrencyAliases(t *testing.T) {
+	for _, sample := range []struct {
+		body, expected string
+		invalid        bool
+	}{
+		{`{"currency":"NGN","paymentStatus":"PAID","amountPaid":"1989.66","totalPayable":"1989.66"}`, "NGN", false},
+		{`{"currencyCode":"NGN"}`, "NGN", false},
+		{`{"currency":"NGN","currencyCode":"NGN"}`, "NGN", false},
+		{`{"currency":"USD"}`, "USD", false},
+		{`{}`, "", false},
+		{`{"currency":"NGN","currencyCode":"USD"}`, "", true},
+	} {
+		var verified VerifiedTransaction
+		err := json.Unmarshal([]byte(sample.body), &verified)
+		if (err != nil) != sample.invalid || (!sample.invalid && verified.CurrencyCode != sample.expected) {
+			t.Fatalf("currency decoding %s: currency=%q error=%v", sample.body, verified.CurrencyCode, err)
+		}
 	}
 }
 

@@ -17,6 +17,9 @@ import (
 )
 
 type Quote struct {
+	PaymentMethod    string    `json:"paymentMethod"`
+	ReturnChargeKobo int64     `json:"returnChargeKobo"`
+	PaymentMethods   []string  `json:"paymentMethods"`
 	Currency         string    `json:"currency"`
 	ReturnRefundKobo int64     `json:"returnRefundKobo"`
 	PolicyVersion    int64     `json:"policyVersion"`
@@ -55,11 +58,14 @@ func (s *Service) Quote(ctx context.Context, owner string, d Draft) (*Quote, err
 	for _, m := range methods {
 		allowed = allowed || m == d.PaymentMethod
 	}
-	if !allowed || d.WeightGrams > p.MaxWeightGrams {
+	if !allowed {
+		return nil, fail(409, "delivery_payment_method_unavailable")
+	}
+	if d.WeightGrams > p.MaxWeightGrams {
 		return nil, fail(409, "delivery_package_not_supported")
 	}
 	if d.Service == "scheduled" && d.PickupAt.Before(now.Add(time.Duration(p.MinimumAdvanceHours)*time.Hour)) {
-		return nil, fail(409, "delivery_advance_required")
+		return nil, &Problem{Status: 409, Code: "delivery_advance_required", MinimumAdvanceHours: p.MinimumAdvanceHours}
 	}
 	route, e := s.Routes.Route(ctx, d.Pickup.Coordinate, d.Dropoff.Coordinate)
 	if e != nil {
@@ -69,6 +75,8 @@ func (s *Service) Quote(ctx context.Context, owner string, d Draft) (*Quote, err
 		return nil, fail(409, "delivery_route_not_supported")
 	}
 	q := &Quote{ID: uuid.NewString(), FareKobo: p.BaseKobo + int64(math.Ceil(route.Routes[0].Distance*float64(p.PerKmKobo)/1000)), ExpiresAt: now.Add(10 * time.Minute), Service: d.Service, Currency: "NGN", PolicyVersion: p.Version}
+	q.PaymentMethods = methods
+	q.PaymentMethod = d.PaymentMethod
 	q.ReturnRefundKobo = q.FareKobo - q.FareKobo*int64(p.ReturnEarningBPS)/10000
 	if d.PaymentMethod != "prepaid" {
 		q.ReturnRefundKobo = 0
@@ -76,9 +84,26 @@ func (s *Service) Quote(ctx context.Context, owner string, d Draft) (*Quote, err
 	if q.FareKobo > 100000000 {
 		return nil, fail(409, "delivery_fare_limit")
 	}
+	var commissionPolicy *string
+	{
+		if e = s.Pool.QueryRow(ctx, `SELECT id::text FROM (SELECT * FROM service_commission_policies WHERE service=$1 AND market_code=$2 ORDER BY version DESC LIMIT 1) latest WHERE enabled`, "logistics."+d.Service, market).Scan(&commissionPolicy); e != nil {
+			if errors.Is(e, pgx.ErrNoRows) {
+				return nil, fail(409, "delivery_commission_policy_required")
+			}
+			return nil, e
+		}
+	}
+	if commissionPolicy != nil {
+		if e = s.Pool.QueryRow(ctx, `SELECT $2::bigint*return_fare_bps/10000 FROM service_commission_policies WHERE id=$1::uuid`, *commissionPolicy, q.FareKobo).Scan(&q.ReturnChargeKobo); e != nil {
+			return nil, e
+		}
+	}
+	if d.PaymentMethod == "prepaid" {
+		q.ReturnRefundKobo = q.FareKobo - q.ReturnChargeKobo
+	}
 	draft, _ := json.Marshal(d)
 	raw, _ := json.Marshal(route)
-	tag, e := s.Pool.Exec(ctx, `INSERT INTO delivery_quotes(id,rider_id,policy_version,draft,route,fare_kobo,expires_at) SELECT $1::uuid,u.id,$3,$4::jsonb,$5::jsonb,$6,$7 FROM users u WHERE u.id=$2::uuid AND u.active AND NOT u.rider_trip_restricted AND 'rider'=ANY(u.roles) AND u.phone_verified_at IS NOT NULL`, q.ID, owner, p.Version, draft, raw, q.FareKobo, q.ExpiresAt)
+	tag, e := s.Pool.Exec(ctx, `INSERT INTO delivery_quotes(id,rider_id,policy_version,draft,route,fare_kobo,expires_at,commission_policy_id) SELECT $1::uuid,u.id,$3,$4::jsonb,$5::jsonb,$6,$7,$8::uuid FROM users u WHERE u.id=$2::uuid AND u.active AND NOT u.rider_trip_restricted AND 'rider'=ANY(u.roles) AND u.phone_verified_at IS NOT NULL AND COALESCE(u.phone_e164,'')<>'' AND EXISTS(SELECT 1 FROM rider_profiles p WHERE p.rider_id=u.id AND length(trim(p.display_name))>0)`, q.ID, owner, p.Version, draft, raw, q.FareKobo, q.ExpiresAt, commissionPolicy)
 	if e != nil {
 		return nil, e
 	}
@@ -97,7 +122,7 @@ func (s *Service) Book(ctx context.Context, owner, quoteID string) (string, erro
 	}
 	defer tx.Rollback(ctx)
 	var active bool
-	if e = tx.QueryRow(ctx, `SELECT active AND NOT rider_trip_restricted AND 'rider'=ANY(roles) AND phone_verified_at IS NOT NULL FROM users WHERE id=$1::uuid FOR UPDATE`, owner).Scan(&active); e != nil {
+	if e = tx.QueryRow(ctx, `SELECT active AND NOT rider_trip_restricted AND 'rider'=ANY(roles) AND phone_verified_at IS NOT NULL AND COALESCE(phone_e164,'')<>'' AND EXISTS(SELECT 1 FROM rider_profiles p WHERE p.rider_id=users.id AND length(trim(p.display_name))>0) FROM users WHERE id=$1::uuid FOR UPDATE`, owner).Scan(&active); e != nil {
 		return "", e
 	}
 	if !active {
@@ -107,10 +132,10 @@ func (s *Service) Book(ctx context.Context, owner, quoteID string) (string, erro
 	var raw, route []byte
 	var fare, policy int64
 	var expires time.Time
-	var existing *string
+	var existing, commissionPolicy *string
 	var enabled bool
 	var market string
-	e = tx.QueryRow(ctx, `SELECT q.draft,q.route,q.fare_kobo,q.policy_version,q.expires_at,q.booked_trip_id::text,p.enabled,p.market_code FROM delivery_quotes q JOIN delivery_rate_policies p ON p.version=q.policy_version WHERE q.id=$1::uuid AND q.rider_id=$2::uuid FOR UPDATE OF q`, quoteID, owner).Scan(&raw, &route, &fare, &policy, &expires, &existing, &enabled, &market)
+	e = tx.QueryRow(ctx, `SELECT q.draft,q.route,q.fare_kobo,q.policy_version,q.expires_at,q.booked_trip_id::text,p.enabled,p.market_code,q.commission_policy_id::text FROM delivery_quotes q JOIN delivery_rate_policies p ON p.version=q.policy_version WHERE q.id=$1::uuid AND q.rider_id=$2::uuid FOR UPDATE OF q`, quoteID, owner).Scan(&raw, &route, &fare, &policy, &expires, &existing, &enabled, &market, &commissionPolicy)
 	if errors.Is(e, pgx.ErrNoRows) {
 		return "", fail(404, "quote_not_found")
 	}
@@ -125,6 +150,9 @@ func (s *Service) Book(ctx context.Context, owner, quoteID string) (string, erro
 	}
 	if e = json.Unmarshal(raw, &d); e != nil {
 		return "", e
+	}
+	if commissionPolicy == nil {
+		return "", fail(409, "quote_expired")
 	}
 	if _, e = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, "delivery-policy:"+market+":"+d.Service+":"+d.Size); e != nil {
 		return "", e
@@ -190,7 +218,7 @@ func (s *Service) Book(ctx context.Context, owner, quoteID string) (string, erro
 	if d.Service == "express" {
 		claimBy = d.PickupAt.Add(2 * time.Minute)
 	}
-	_, e = tx.Exec(ctx, `INSERT INTO delivery_jobs(trip_id,quote_id,stage,payment_method,pickup_at,claim_by,pickup_secret,delivery_secret,return_secret,tracking_hash,tracking_secret) VALUES($1::uuid,$2::uuid,$3,$4,$5,$6,$7,$8,$9,$10,$11)`, id, quoteID, stage, d.PaymentMethod, d.PickupAt, claimBy, secrets[0], secrets[1], secrets[2], digest(token), secrets[3])
+	_, e = tx.Exec(ctx, `INSERT INTO delivery_jobs(trip_id,quote_id,stage,payment_method,pickup_at,claim_by,pickup_secret,delivery_secret,return_secret,tracking_hash,tracking_secret,short_tracking_hash,readable_tracking_hash) VALUES($1::uuid,$2::uuid,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`, id, quoteID, stage, d.PaymentMethod, d.PickupAt, claimBy, secrets[0], secrets[1], secrets[2], digest(token), secrets[3], digest(legacyShortTrackingToken(token)), digest(shortTrackingToken(token)))
 	if e != nil {
 		return "", e
 	}
@@ -272,4 +300,18 @@ func event(ctx context.Context, tx pgx.Tx, id, kind string) error {
 		}
 	}
 	return nil
+}
+
+// PaymentOptions discovers current market/service methods before a client
+// requests a quote with a method that may have been disabled since its last visit.
+func (s *Service) PaymentOptions(ctx context.Context, d Draft) ([]string, error) {
+	if e := d.Validate(time.Now().UTC()); e != nil {
+		return nil, e
+	}
+	var methods []string
+	e := s.Pool.QueryRow(ctx, `SELECT p.payment_methods FROM delivery_rate_policies p WHERE p.version=(SELECT version FROM delivery_rate_policies WHERE market_code=driver_market_at(ST_SetSRID(ST_MakePoint($1,$2),4326)::geography) AND service=$5 AND size=$6 ORDER BY version DESC LIMIT 1) AND p.enabled AND p.market_code=driver_market_at(ST_SetSRID(ST_MakePoint($3,$4),4326)::geography)`, d.Pickup.Longitude, d.Pickup.Latitude, d.Dropoff.Longitude, d.Dropoff.Latitude, d.Service, d.Size).Scan(&methods)
+	if errors.Is(e, pgx.ErrNoRows) {
+		return nil, fail(409, "delivery_pricing_unavailable")
+	}
+	return methods, e
 }

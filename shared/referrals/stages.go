@@ -45,18 +45,28 @@ func ListStages(ctx context.Context, q stageQuerier, hero string, offset int) ([
 	return ListStagePage(ctx, q, hero, offset, "all")
 }
 
+// ListReferralStages is the unmasked stage list for one referral, including
+// activation. Callers must strip staff and driver identifiers before sending it.
+func ListReferralStages(ctx context.Context, q stageQuerier, hero, referral string) ([]StageProgress, error) {
+	return queryStages(ctx, q, hero, referral, 0, "all")
+}
+
 // Filtering happens before pagination so current targets cannot disappear at page boundaries.
 func ListStagePage(ctx context.Context, q stageQuerier, hero string, offset int, view string) ([]StageProgress, error) {
+	return queryStages(ctx, q, hero, "", offset, view)
+}
+
+func queryStages(ctx context.Context, q stageQuerier, hero, referral string, offset int, view string) ([]StageProgress, error) {
 	rows, err := q.Query(ctx, `SELECT s.id::text,a.id::text,a.hero_id::text,h.name,COALESCE(NULLIF(dp.display_name,''),CASE WHEN $3<>'public' THEN NULLIF(lead.name,'') END,'Driver'),s.position,s.trip_target,CASE WHEN $3='public' THEN s.reward_kobo ELSE hero_stage_amount(s.id) END,s.approval_mode,`+ProgressSQL+`,s.qualified_at,CASE WHEN $3='public' AND s.position=1 AND EXISTS(SELECT 1 FROM hero_referral_stages act WHERE act.referral_id=s.referral_id AND act.position=0 AND act.enabled AND act.credited_at IS NULL) THEN NULL ELSE s.credited_at END,s.approved_by::text,CASE WHEN $3='public' AND s.position=1 AND EXISTS(SELECT 1 FROM hero_referral_stages act WHERE act.referral_id=s.referral_id AND act.position=0 AND act.enabled AND NOT EXISTS(SELECT 1 FROM hero_stage_payment_allocations ap WHERE ap.stage_id=act.id AND NOT EXISTS(SELECT 1 FROM heroes_payment_reversals ar WHERE ar.payment_id=ap.payment_id))) THEN NULL ELSE p.paid_at END,p.reference,a.deadline_at,s.payout_mode,po.status,po.id::text,CASE WHEN s.position=0 THEN 'activation' ELSE 'trips' END,a.invitee_id::text,COALESCE(u.phone_e164,''),CASE WHEN NULLIF(dp.display_name,'') IS NOT NULL THEN 'profile' WHEN NULLIF(lead.name,'') IS NOT NULL THEN 'hero_lead' ELSE 'missing' END
  FROM hero_referral_stages s JOIN referral_attributions a ON a.id=s.referral_id JOIN heroes_accounts h ON h.id=a.hero_id LEFT JOIN driver_profiles dp ON dp.driver_id=a.invitee_id JOIN users u ON u.id=a.invitee_id
  LEFT JOIN LATERAL(SELECT l.name FROM heroes_driver_leads l WHERE l.hero_id=a.hero_id AND l.phone=u.phone_e164 ORDER BY l.created_at DESC LIMIT 1)lead ON true
  LEFT JOIN LATERAL(SELECT p.paid_at,p.reference FROM hero_stage_payment_allocations pa JOIN heroes_manual_payments p ON p.id=pa.payment_id WHERE pa.stage_id=s.id AND NOT EXISTS(SELECT 1 FROM heroes_payment_reversals v WHERE v.payment_id=p.id) ORDER BY p.created_at DESC LIMIT 1)p ON true
  LEFT JOIN LATERAL(SELECT status,id FROM hero_stage_payouts WHERE stage_id=s.id ORDER BY created_at DESC,id DESC LIMIT 1)po ON true
- WHERE s.enabled AND ($1='' OR a.hero_id::text=$1)
+ WHERE s.enabled AND ($1='' OR a.hero_id::text=$1) AND ($4='' OR a.id::text=$4)
  AND ($3<>'public' OR s.position>0)
  AND ($3<>'current' OR (s.qualified_at IS NOT NULL AND p.paid_at IS NULL) OR
  (s.qualified_at IS NULL AND NOT EXISTS(SELECT 1 FROM hero_referral_stages prev WHERE prev.referral_id=s.referral_id AND prev.enabled AND prev.position<s.position AND prev.qualified_at IS NULL)))
- ORDER BY a.linked_at DESC,a.id,s.position LIMIT 201 OFFSET $2`, hero, offset, view)
+ ORDER BY a.linked_at DESC,a.id,s.position LIMIT 201 OFFSET $2`, hero, offset, view, referral)
 	if err != nil {
 		return nil, err
 	}

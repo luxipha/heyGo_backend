@@ -9,6 +9,7 @@ import (
 
 	"github.com/luxipha/heyGo_backend/services/trip-service/repo"
 	"github.com/luxipha/heyGo_backend/services/trip-service/service"
+	"github.com/luxipha/heyGo_backend/shared/commission"
 	"github.com/luxipha/heyGo_backend/shared/contracts"
 	"github.com/luxipha/heyGo_backend/shared/messaging"
 	"github.com/luxipha/heyGo_backend/shared/messaging/pubsub"
@@ -114,8 +115,12 @@ func (dc *DriverConsumer) handleTripAccept(ctx context.Context, tripID string, d
 		CarPlate:   driver.CarPlate,
 	})
 	if err != nil {
-		if errors.Is(err, repo.ErrOfferNotActive) {
-			ack, marshalErr := json.Marshal(map[string]any{"command": contracts.DriverCmdTripAccept, "tripId": tripID, "status": "rejected", "reason": "offer_unavailable"})
+		if errors.Is(err, repo.ErrOfferNotActive) || errors.Is(err, commission.ErrInsufficientBalance) {
+			reason := "offer_unavailable"
+			if errors.Is(err, commission.ErrInsufficientBalance) {
+				reason = "commission_balance_insufficient"
+			}
+			ack, marshalErr := json.Marshal(map[string]any{"command": contracts.DriverCmdTripAccept, "tripId": tripID, "status": "rejected", "reason": reason})
 			if marshalErr != nil {
 				return marshalErr
 			}

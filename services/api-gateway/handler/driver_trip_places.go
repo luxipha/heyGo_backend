@@ -78,12 +78,13 @@ func readDriverStatutoryCharges(ctx context.Context, db driverQueryer, driver, t
 }
 
 // driverTripRider is what the assigned Driver may know about the Rider: the
-// display name the Rider chose and how other Drivers have rated them. There is
-// no photo because the platform does not store Rider photos.
+// display name and rating. A photo is only shared for an active, non-guest trip.
 type driverTripRider struct {
 	DisplayName string   `json:"displayName"`
 	Rating      *float64 `json:"rating"`
 	RatingCount int64    `json:"ratingCount"`
+	PhotoURL    string   `json:"photoUrl,omitempty"`
+	PhotoKey    string   `json:"-"`
 }
 
 // readDriverTripRider returns nil when the trip is not this Driver's, so the
@@ -93,13 +94,14 @@ func readDriverTripRider(ctx context.Context, db interface {
 }, driver, tripID string) (*driverTripRider, error) {
 	var rider driverTripRider
 	err := db.QueryRow(ctx, `SELECT COALESCE(p.display_name,''),
+ COALESCE((SELECT storage_key FROM rider_profile_photos WHERE rider_id=t.rider_id AND t.status IN ('accepted','arrived','started') AND COALESCE(t.guest_name,'')=''),''),
 		(SELECT ROUND(AVG(r.rating)::NUMERIC,1)::DOUBLE PRECISION FROM trip_ratings r JOIN trips rt ON rt.id=r.trip_id
 			WHERE rt.rider_id=t.rider_id AND r.subject_id=t.rider_id AND r.actor_id=rt.assigned_driver_id),
 		(SELECT COUNT(*)::BIGINT FROM trip_ratings r JOIN trips rt ON rt.id=r.trip_id
 			WHERE rt.rider_id=t.rider_id AND r.subject_id=t.rider_id AND r.actor_id=rt.assigned_driver_id)
 		FROM trips t LEFT JOIN rider_profiles p ON p.rider_id=t.rider_id
 		WHERE t.id=$1::UUID AND t.assigned_driver_id=$2::UUID`, tripID, driver).
-		Scan(&rider.DisplayName, &rider.Rating, &rider.RatingCount)
+		Scan(&rider.DisplayName, &rider.PhotoKey, &rider.Rating, &rider.RatingCount)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

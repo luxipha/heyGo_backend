@@ -92,6 +92,8 @@ func registerAdminRoutes(router *gin.Engine, pool *pgxpool.Pool, files storage.O
 	admin.GET("/scheduling/settings", api.getSchedulePolicy)
 	admin.PUT("/scheduling/settings", api.requireCSRF, api.saveSchedulePolicy)
 	admin.PUT("/gocoin/settings", api.requireCSRF, api.saveCoinPolicy)
+	admin.GET("/pricing/commissions", api.commissionPolicies)
+	admin.PUT("/pricing/commissions", api.requireCSRF, api.saveCommissionPolicy)
 	admin.GET("/pricing/logistics", api.deliveryPolicies)
 	admin.PUT("/pricing/logistics", api.requireCSRF, api.saveDeliveryPolicy)
 	admin.GET("/settings/logistics-sms", api.deliverySMS)

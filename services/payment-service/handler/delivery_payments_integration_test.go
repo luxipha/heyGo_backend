@@ -45,7 +45,18 @@ func (p *deliveryProvider) RecoverPaymentSession(context.Context, string, int64,
 }
 func (p *deliveryProvider) VerifyTransaction(context.Context, string) (*service.VerifiedTransaction, error) {
 	money := func(v int64) json.Number { return json.Number(fmt.Sprintf("%d.%02d", v/100, v%100)) }
-	return &service.VerifiedTransaction{PaymentReference: p.ref, TransactionReference: p.txn, PaymentStatus: p.status, CurrencyCode: p.currency, AmountPaid: money(p.amount), TotalPayable: money(p.total)}, nil
+	// Exercise the reported sandbox currency key through the shared decoder.
+	raw, err := json.Marshal(map[string]any{"paymentReference": p.ref,
+		"transactionReference": p.txn, "paymentStatus": p.status,
+		"currency": p.currency, "amountPaid": money(p.amount), "totalPayable": money(p.total)})
+	if err != nil {
+		return nil, err
+	}
+	var result service.VerifiedTransaction
+	if err = json.Unmarshal(raw, &result); err != nil {
+		return nil, err
+	}
+	return &result, nil
 }
 func (p *deliveryProvider) InitiateRefund(_ context.Context, txn, ref string, amount int64, reason, account, bank string) (*service.RefundResult, error) {
 	p.refundCalls++
@@ -86,11 +97,13 @@ func TestDeliveryPrepaymentLateCallbackAndRefundRecovery(t *testing.T) {
 	owner, admin, approver := uuid.NewString(), uuid.NewString(), uuid.NewString()
 	market := "DELIVERY_PAY_" + uuid.NewString()
 	exec(`INSERT INTO users(id,roles,phone_e164,phone_verified_at,email,email_verified)VALUES($1::uuid,ARRAY['rider'],$2,now(),$3,true)`, owner, fmt.Sprintf("+2348%09d", time.Now().UnixNano()%1000000000), owner+"@example.test")
+	exec(`INSERT INTO rider_profiles(rider_id,display_name)VALUES($1::uuid,'Test Rider')`, owner)
 	for _, id := range []string{admin, approver} {
 		exec(`INSERT INTO admin_users(id,username,password_hash)VALUES($1::uuid,$1,'test')`, id)
 	}
 	exec(`INSERT INTO trip_geofences(id,kind,code,name,version,boundary,status,effective_from,created_by,approved_by,approved_at)VALUES($1::uuid,'market',$2,$2,1,ST_GeomFromText('MULTIPOLYGON(((126 17,127 17,127 18,126 18,126 17)))',4326),'approved',now()-INTERVAL '1 day',$3::uuid,$4::uuid,now())`, uuid.NewString(), market, admin, approver)
 	defer pool.Exec(ctx, `UPDATE trip_geofences SET effective_until=now() WHERE code=$1 AND effective_until IS NULL`, market)
+	exec(`INSERT INTO service_commission_policies(id,service,market_code,enabled,commission_bps,cancellation_before_pickup_bps,return_fare_bps,reason,created_by)VALUES($1::uuid,'logistics.express',$2,true,0,0,2500,'Synthetic payment policy',$3::uuid)`, uuid.NewString(), market, admin)
 	exec(`INSERT INTO delivery_rate_policies(market_code,service,size,enabled,base_kobo,per_km_kobo,max_weight_grams,max_distance_meters,minimum_advance_hours,commission_bps,return_earning_bps,payment_methods,created_by,reason)VALUES($1,'express','small',true,300000,0,10000,100000,72,0,2500,ARRAY['prepaid'],$2::uuid,'Synthetic test')`, market, admin)
 	key := bytes.Repeat([]byte{15}, 32)
 	seal := func(v, purpose string) []byte {
@@ -152,6 +165,13 @@ func TestDeliveryPrepaymentLateCallbackAndRefundRecovery(t *testing.T) {
 	exec(`UPDATE delivery_payments SET transaction_reference=NULL WHERE trip_id=$1::uuid`, id)
 	if e = recoverDeliveryPaymentSession(ctx, pool, provider, provider.ref); e != nil {
 		t.Fatal(e)
+	}
+	provider.status = "FAILED"
+	if w := call("/internal/delivery-payments/refresh", body, "delivery-internal"); w.Code != 200 || !strings.Contains(w.Body.String(), `"status":"failed"`) {
+		t.Fatal("failed payment was not disclosed", w.Code, w.Body.String())
+	}
+	if w := call("/internal/delivery-payments/checkout", body, "delivery-internal"); w.Code != 409 {
+		t.Fatal("failed checkout was reopened", w.Code, w.Body.String())
 	}
 	provider.status = "PAID"
 	provider.currency = "USD"

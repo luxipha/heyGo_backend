@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"github.com/luxipha/heyGo_backend/shared/geo"
 	"math"
+	"strings"
 	"testing"
 	"time"
 )
@@ -42,5 +43,32 @@ func TestDeliveryRejectsUnusableProviderRoutes(t *testing.T) {
 		if validRoute(route) {
 			t.Fatal("unusable provider route accepted")
 		}
+	}
+}
+
+func TestReadableTrackingNormalization(t *testing.T) {
+	code := shortTrackingToken("synthetic random secret")
+	if len(code) != 15 {
+		t.Fatal("wrong entropy length")
+	}
+	for _, c := range code {
+		if !strings.ContainsRune(trackingAlphabet, c) || strings.ContainsRune("ILOU-_", c) {
+			t.Fatal("ambiguous character generated")
+		}
+	}
+	for _, input := range []string{code, strings.ToLower(code), code[:5] + "-" + code[5:10] + "-" + code[10:]} {
+		normalized, ok := normalizeTrackingToken(input)
+		if !ok || normalized != code {
+			t.Fatalf("normalization failed for %q", input)
+		}
+	}
+	if got, ok := normalizeTrackingToken("OOOOO-lllll-ABCDE"); !ok || got != "0000011111ABCDE" {
+		t.Fatal("Crockford aliases failed")
+	}
+	if _, ok := normalizeTrackingToken("Liyadu36"); ok {
+		t.Fatal("booking reference accepted")
+	}
+	if _, ok := normalizeTrackingToken("UUUUUUUUUUUUUUU"); ok {
+		t.Fatal("unsupported alphabet accepted")
 	}
 }

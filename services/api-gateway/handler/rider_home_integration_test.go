@@ -89,6 +89,15 @@ func TestRiderHomeOwnershipRecoveryAndAvailability(t *testing.T) {
 	fare, trip := uuid.NewString(), uuid.NewString()
 	exec(`INSERT INTO ride_fares(id,rider_id,package_slug,total_fare_minor,route,pickup,destination) VALUES($1::UUID,$2::UUID,'sedan',10000,'{}',ST_SetSRID(ST_MakePoint(3.9,6.9),4326)::geography,ST_SetSRID(ST_MakePoint(3.91,6.91),4326)::geography)`, fare, rider)
 	exec(`INSERT INTO trips(id,rider_id,ride_fare_id,assigned_driver_id,status) VALUES($1::UUID,$2::UUID,$3::UUID,$4::UUID,'assigned')`, trip, rider, fare, driver)
+	// A delivery must remain addressable, but must never become the passenger active trip.
+	exec(`UPDATE ride_fares SET package_slug='logistics' WHERE id=$1::uuid`, fare)
+	if rec := call("/rider/trips/active", rider, api.activeTrip, ""); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"trip":null`) {
+		t.Fatal("delivery leaked into passenger recovery", rec.Body.String())
+	}
+	if rec := call("/rider/trips/"+trip, rider, api.tripDetail, trip); rec.Code != 200 || !strings.Contains(rec.Body.String(), trip) {
+		t.Fatal("delivery detail became inaccessible", rec.Body.String())
+	}
+	exec(`UPDATE ride_fares SET package_slug='sedan' WHERE id=$1::uuid`, fare)
 	var driverPhone string
 	if err := tx.QueryRow(ctx, `SELECT phone_e164 FROM users WHERE id=$1::uuid`, driver).Scan(&driverPhone); err != nil {
 		t.Fatal(err)
@@ -309,8 +318,8 @@ func TestRiderHomeOwnershipRecoveryAndAvailability(t *testing.T) {
 		t.Fatalf("public driver summary missing: %s", rec.Body.String())
 	}
 	exec(`INSERT INTO trip_settlements(trip_id,driver_id,rider_id,expected_amount_kobo,status) VALUES($1::UUID,$2::UUID,$3::UUID,10000,'pending')`, trip, driver, rider)
-	if rec := call("/rider/trips/active", rider, api.activeTrip, ""); !strings.Contains(rec.Body.String(), trip) {
-		t.Fatal("pending settlement not recovered")
+	if rec := call("/rider/trips/active", rider, api.activeTrip, ""); !strings.Contains(rec.Body.String(), `"trip":null`) {
+		t.Fatal("pending settlement must not block a new ride")
 	}
 	exec(`UPDATE trip_settlements SET status='confirmed',resolved_at=NOW() WHERE trip_id=$1::UUID`, trip)
 	if rec := call("/rider/trips/active", rider, api.activeTrip, ""); !strings.Contains(rec.Body.String(), `"trip":null`) {
@@ -407,7 +416,7 @@ func (r *riderETATestRouter) Route(context.Context, geo.Coordinate, geo.Coordina
 }
 
 func (d *riderHandoffDB) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	if strings.Contains(sql, "SELECT t.id::TEXT") && d.beforeSnapshot != nil {
+	if strings.Contains(sql, "SELECT t.booking_reference,t.id::TEXT") && d.beforeSnapshot != nil {
 		hook := d.beforeSnapshot
 		d.beforeSnapshot = nil
 		hook()

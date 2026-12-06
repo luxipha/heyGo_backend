@@ -57,10 +57,10 @@ func ProcessRewards(ctx context.Context, pool *pgxpool.Pool) error {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if _, err = tx.Exec(ctx, `UPDATE heroes_referrals SET onboarded_at=now() WHERE id IN(SELECT r.id FROM heroes_referrals r JOIN driver_eligibility e ON e.driver_id=r.driver_id WHERE r.onboarded_at IS NULL AND e.eligible_to_drive ORDER BY r.claimed_at LIMIT 100 FOR UPDATE OF r SKIP LOCKED)`); err != nil {
+	if _, err = tx.Exec(ctx, `UPDATE heroes_referrals SET onboarded_at=now() WHERE id IN(SELECT r.id FROM heroes_referrals r JOIN driver_eligibility e ON e.driver_id=r.driver_id WHERE r.onboarded_at IS NULL AND (e.eligible_to_drive OR driver_delivery_approved(r.driver_id)) ORDER BY r.claimed_at LIMIT 100 FOR UPDATE OF r SKIP LOCKED)`); err != nil {
 		return err
 	}
-	rows, err := tx.Query(ctx, `SELECT r.id::text,r.hero_id::text,p.reward_kobo FROM heroes_referrals r JOIN heroes_policies p ON p.id=r.policy_id JOIN users u ON u.id=r.driver_id JOIN driver_eligibility e ON e.driver_id=u.id WHERE p.enabled AND p.reward_kobo>0 AND r.qualified_at IS NULL AND u.active AND e.eligible_to_drive AND NOT EXISTS(SELECT 1 FROM simulation_participants s WHERE s.actor_user_id=u.id) AND (SELECT count(*) FROM trips t WHERE t.assigned_driver_id=u.id AND t.status='completed' AND t.created_at>=r.claimed_at AND t.rider_id<>u.id AND NOT EXISTS(SELECT 1 FROM simulation_participants s WHERE s.actor_user_id=t.rider_id))>=p.trip_target ORDER BY r.claimed_at LIMIT 100 FOR UPDATE OF r SKIP LOCKED`)
+	rows, err := tx.Query(ctx, `SELECT r.id::text,r.hero_id::text,p.reward_kobo FROM heroes_referrals r JOIN heroes_policies p ON p.id=r.policy_id JOIN users u ON u.id=r.driver_id JOIN driver_eligibility e ON e.driver_id=u.id WHERE p.enabled AND p.reward_kobo>0 AND r.qualified_at IS NULL AND u.active AND (e.eligible_to_drive OR driver_delivery_approved(u.id)) AND NOT EXISTS(SELECT 1 FROM simulation_participants s WHERE s.actor_user_id=u.id) AND (SELECT count(*) FROM trips t WHERE t.assigned_driver_id=u.id AND t.status='completed' AND t.created_at>=r.claimed_at AND t.rider_id<>u.id AND NOT EXISTS(SELECT 1 FROM simulation_participants s WHERE s.actor_user_id=t.rider_id))>=p.trip_target ORDER BY r.claimed_at LIMIT 100 FOR UPDATE OF r SKIP LOCKED`)
 	if err != nil {
 		return err
 	}

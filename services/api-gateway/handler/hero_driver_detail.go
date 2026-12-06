@@ -146,13 +146,9 @@ func (a *heroesAPI) driverDetail(c *gin.Context) {
 	if insuranceRenews != nil {
 		result["insuranceRenews"] = insuranceRenews
 	}
-	requirements, err := a.driverRequirements(ctx, driver)
-	if err != nil {
+	if err = a.populateHeroPartner(ctx, driver, result); err != nil {
 		heroFailure(c)
 		return
-	}
-	if requirements != nil {
-		result["requirements"] = requirements
 	}
 	all, err := referrals.ListReferralStages(ctx, a.pool, heroID(c), referral.String())
 	if err != nil {

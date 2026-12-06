@@ -297,11 +297,11 @@ func ProcessRewards(ctx context.Context, pool *pgxpool.Pool) error {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if _, err = tx.Exec(ctx, `UPDATE referral_attributions SET onboarded_at=now() WHERE id IN(SELECT a.id FROM referral_attributions a JOIN driver_eligibility e ON e.driver_id=a.invitee_id WHERE a.invitee_role='driver' AND a.onboarded_at IS NULL AND e.eligible_to_drive ORDER BY a.linked_at LIMIT 100 FOR UPDATE OF a SKIP LOCKED)`); err != nil {
+	if _, err = tx.Exec(ctx, `UPDATE referral_attributions SET onboarded_at=now() WHERE id IN(SELECT a.id FROM referral_attributions a JOIN driver_eligibility e ON e.driver_id=a.invitee_id WHERE a.invitee_role='driver' AND a.onboarded_at IS NULL AND (e.eligible_to_drive OR (a.inviter_role='hero' AND driver_delivery_approved(a.invitee_id))) ORDER BY a.linked_at LIMIT 100 FOR UPDATE OF a SKIP LOCKED)`); err != nil {
 		return err
 	}
 
-	rows, err := tx.Query(ctx, `SELECT a.id::text FROM referral_attributions a JOIN users u ON u.id=a.invitee_id LEFT JOIN driver_eligibility e ON e.driver_id=u.id WHERE NOT EXISTS(SELECT 1 FROM hero_referral_stages hs WHERE hs.referral_id=a.id) AND a.qualified_at IS NULL AND a.reward_kobo>0 AND u.active AND a.invitee_role=ANY(u.roles) AND (a.invitee_role='rider' OR COALESCE(e.eligible_to_drive,false)) AND NOT EXISTS(SELECT 1 FROM simulation_participants sp WHERE sp.actor_user_id=u.id OR sp.actor_user_id=a.inviter_id) AND `+ProgressSQL+`>=a.trip_target ORDER BY a.linked_at LIMIT 100 FOR UPDATE OF a SKIP LOCKED`)
+	rows, err := tx.Query(ctx, `SELECT a.id::text FROM referral_attributions a JOIN users u ON u.id=a.invitee_id LEFT JOIN driver_eligibility e ON e.driver_id=u.id WHERE NOT EXISTS(SELECT 1 FROM hero_referral_stages hs WHERE hs.referral_id=a.id) AND a.qualified_at IS NULL AND a.reward_kobo>0 AND u.active AND a.invitee_role=ANY(u.roles) AND (a.invitee_role='rider' OR COALESCE(e.eligible_to_drive,false) OR (a.inviter_role='hero' AND driver_delivery_approved(u.id))) AND NOT EXISTS(SELECT 1 FROM simulation_participants sp WHERE sp.actor_user_id=u.id OR sp.actor_user_id=a.inviter_id) AND `+ProgressSQL+`>=a.trip_target ORDER BY a.linked_at LIMIT 100 FOR UPDATE OF a SKIP LOCKED`)
 	if err != nil {
 		return err
 	}

@@ -65,7 +65,11 @@ func (a *heroesAPI) stages(c *gin.Context) {
 		driverError(c, 400, "invalid_offset", "Invalid page")
 		return
 	}
-	items, err := referrals.ListStagePage(c.Request.Context(), a.pool, heroID(c), offset, "public")
+	view := "public"
+	if c.Query("split") == "true" {
+		view = "hero_split"
+	}
+	items, err := referrals.ListStagePage(c.Request.Context(), a.pool, heroID(c), offset, view)
 	if err != nil {
 		referralError(c, err)
 		return

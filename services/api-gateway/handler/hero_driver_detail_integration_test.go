@@ -107,6 +107,38 @@ func TestHeroesDriverDetail(t *testing.T) {
 	if data["vehicle"] != "Kia Rio" || activation["status"] != "waiting" || activation["rewardKobo"] != 200000.0 || len(stages) != 1 || stages[0].(map[string]any)["rewardKobo"] != 500000.0 {
 		t.Fatal(body)
 	}
+	code, body, data = get("/heroes/stages?split=true", token)
+	if code != 200 {
+		t.Fatal(code, body)
+	}
+	amounts := map[string]float64{}
+	for _, raw := range data["items"].([]any) {
+		item := raw.(map[string]any)
+		if item["referralId"] == referral {
+			amounts[item["kind"].(string)] = item["rewardKobo"].(float64)
+		}
+		for _, key := range []string{"driverId", "driverPhone", "driverNameSource", "heroId", "approvedBy"} {
+			if v := item[key]; v != nil && v != "" {
+				t.Fatalf("split exposes %s: %s", key, body)
+			}
+		}
+	}
+	if amounts["activation"] != 200000 || amounts["trips"] != 500000 {
+		t.Fatal(body)
+	}
+	code, body, data = get("/heroes/stages", token)
+	if code != 200 {
+		t.Fatal(code, body)
+	}
+	for _, raw := range data["items"].([]any) {
+		item := raw.(map[string]any)
+		if item["kind"] == "activation" {
+			t.Fatal("combined response exposes activation", body)
+		}
+		if item["referralId"] == referral && item["rewardKobo"] != 700000.0 {
+			t.Fatal(body)
+		}
+	}
 	exec(`UPDATE hero_referral_stages SET qualified_at=now() WHERE referral_id=$1::uuid AND position=0`, referral)
 	if _, body, data = get("/heroes/drivers/"+referral, token); data["activation"].(map[string]any)["status"] != "qualified" {
 		t.Fatal(body)

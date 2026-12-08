@@ -71,9 +71,13 @@ func TestHeroesDispatchPartnerReferralAndRequirements(t *testing.T) {
 	exec(`UPDATE users SET roles=ARRAY['driver'] WHERE id=$1::uuid`, owner)
 	exec(`INSERT INTO driver_profiles(driver_id,manual_verification_status)VALUES($1::uuid,'approved')`, owner)
 	exec(`INSERT INTO logistics_partner_profiles(driver_id,wheel_type,purpose,carrier,max_weight_grams,package_slots,sizes)VALUES($1::uuid,'bicycle','packages','box',10000,1,ARRAY['small'])`, owner)
-	var policy int64
-	if err = pool.QueryRow(ctx, `INSERT INTO logistics_requirement_policies(market_code,wheel_type,purpose,enabled,required_documents)VALUES($1,'bicycle','packages',true,ARRAY['lasrra_lag_id'])RETURNING version`, market).Scan(&policy); err != nil {
-		t.Fatal(err)
+	// approve gives a partner the normal approval (migration 166): an approved,
+	// inspected vehicle and an approved application.
+	approve := func(id string) {
+		t.Helper()
+		exec(`WITH v AS (INSERT INTO driver_vehicle_records(id,driver_id,make,model,plate,is_active,review_status,approval_status,approved_at)VALUES(gen_random_uuid(),$1::uuid,'Test','Bicycle','',true,'approved','approved',now()+interval '1 hour') RETURNING id,inspection_revision)
+ INSERT INTO driver_inspections_records(id,driver_id,vehicle_id,status,vehicle_revision) SELECT gen_random_uuid(),$1::uuid,id,'completed',inspection_revision FROM v`, id)
+		exec(`UPDATE driver_profiles SET admin_status='approved',updated_at=now(),admin_reviewed_at=now() WHERE driver_id=$1::uuid`, id)
 	}
 	exec(`INSERT INTO trip_geofences(id,kind,code,name,version,boundary,status,effective_from,created_by,approved_by,approved_at)VALUES($1::uuid,'market',$2,$2,1,ST_GeomFromText('MULTIPOLYGON(((130 10,131 10,131 11,130 11,130 10)))',4326),'approved',now()-interval '1 day',$3::uuid,$4::uuid,now())`, uuid.NewString(), market, staff, approver)
 	exec(`INSERT INTO operating_balance_policies(id,market_code,version,minimum_kobo,warning_kobo,allow_negative,maximum_negative_kobo,status,effective_from,created_by,approved_by,approved_at)VALUES($1::uuid,$2,1,0,0,false,0,'approved',now()-interval '1 day',$3::uuid,$4::uuid,now())`, uuid.NewString(), market, staff, approver)
@@ -107,22 +111,20 @@ func TestHeroesDispatchPartnerReferralAndRequirements(t *testing.T) {
 		}
 		return out.Data
 	}
+	// A bicycle's checklist is identity and the inspection photos; the Hero sees
+	// the same items as the partner and Admin, never the car's papers.
 	assertChecklist := func(data map[string]any, want string) {
 		t.Helper()
 		if data["partnerType"] != "dispatch_rider" || data["wheelType"] != "bicycle" {
 			t.Fatal(data)
 		}
 		items := data["requirements"].([]any)
-		if len(items) != 2 {
-			t.Fatal("passenger requirements leaked", data)
+		if len(items) != 2 || items[0].(map[string]any)["type"] != "identity" {
+			t.Fatal("car requirements leaked", data)
 		}
-		for _, raw := range items {
-			r := raw.(map[string]any)
-			if r["type"] == "lasrra_lag_id" && r["status"] == want {
-				return
-			}
+		if inspection := items[1].(map[string]any); inspection["type"] != "vehicle_inspection" || inspection["status"] != want {
+			t.Fatal(data)
 		}
-		t.Fatal(data)
 	}
 	assertChecklist(get("/heroes/drivers/"+referral), "missing")
 	repo := driverrepo.NewPostgresDriverRepository(pool)
@@ -130,7 +132,7 @@ func TestHeroesDispatchPartnerReferralAndRequirements(t *testing.T) {
 		t.Fatal("unreviewed delivery partner went online")
 	}
 	exec(`INSERT INTO driver_documents(id,driver_id,type,status,storage_key,expires_at)VALUES(gen_random_uuid(),$1::uuid,'lasrra_lag_id','approved','private-document-key',now()+interval '1 day')`, owner)
-	exec(`INSERT INTO logistics_partner_reviews(driver_id,policy_version,profile_version,status,reviewed_by,reason)VALUES($1::uuid,$2,1,'approved',$3::uuid,'Reviewed synthetic dispatch partner')`, owner, policy, staff)
+	approve(owner)
 	assertChecklist(get("/heroes/drivers/"+referral), "approved")
 	list := get("/heroes/drivers")
 	found := false
@@ -145,7 +147,7 @@ func TestHeroesDispatchPartnerReferralAndRequirements(t *testing.T) {
 		t.Fatal("dispatch partner missing from Hero list")
 	}
 	var passengerEligible bool
-	if err = pool.QueryRow(ctx, `SELECT eligible_to_drive FROM driver_eligibility WHERE driver_id=$1::uuid`, owner).Scan(&passengerEligible); err != nil || passengerEligible {
+	if err = pool.QueryRow(ctx, `SELECT driver_passenger_eligible($1::uuid)`, owner).Scan(&passengerEligible); err != nil || passengerEligible {
 		t.Fatal("fixture must be delivery-only", err)
 	}
 	if _, err = repo.UpsertOnline(ctx, &driverpb.Driver{Id: owner, PackageSlug: ""}); err != nil {
@@ -177,32 +179,37 @@ func TestHeroesDispatchPartnerReferralAndRequirements(t *testing.T) {
 	if err = pool.QueryRow(ctx, `SELECT onboarded_at IS NOT NULL FROM referral_attributions WHERE id=$1::uuid`, referral).Scan(&onboarded); err != nil || !onboarded {
 		t.Fatal("delivery onboarding not recorded", err)
 	}
-	// An expired required dispatch document returns its actual status, not car requirements.
-	exec(`UPDATE driver_documents SET expires_at=now()-interval '1 day' WHERE driver_id=$1::uuid AND type='lasrra_lag_id'`, owner)
-	assertChecklist(get("/heroes/drivers/"+referral), "expired")
+	// A changed bicycle needs a new inspection; the Hero sees it as missing.
+	exec(`UPDATE driver_vehicle_records SET inspection_revision=inspection_revision+1 WHERE driver_id=$1::uuid AND is_active`, owner)
+	assertChecklist(get("/heroes/drivers/"+referral), "missing")
 
-	// No matching dispatch policy must not fall back to the passenger checklist.
+	// A motorbike follows the motorbike checklist: the rider's card and papers.
 	exec(`UPDATE logistics_partner_profiles SET wheel_type='motorcycle',version=version+1 WHERE driver_id=$1::uuid`, owner)
-	unavailable := get("/heroes/drivers/" + referral)
-	if unavailable["verificationNotice"] == "" || unavailable["verificationNotice"] == nil || len(unavailable["requirements"].([]any)) != 1 {
-		t.Fatal(unavailable)
+	motorbike := get("/heroes/drivers/" + referral)
+	kinds := func(data map[string]any) []string {
+		out := []string{}
+		for _, raw := range data["requirements"].([]any) {
+			out = append(out, raw.(map[string]any)["type"].(string))
+		}
+		return out
 	}
-	// Partners doing both services need the union of requirements, without duplicates.
+	if motorbike["partnerType"] != "dispatch_rider" || motorbike["verificationNotice"] != "" || strings.Join(kinds(motorbike), ",") != "identity,driver_license,vehicle_license,roadworthiness,auto_insurance,vehicle_inspection" {
+		t.Fatal(motorbike)
+	}
+	// A car doing both services has the one car checklist, without duplicates.
 	exec(`UPDATE logistics_partner_profiles SET wheel_type='car',purpose='rides_and_packages',carrier='boot',version=version+1 WHERE driver_id=$1::uuid`, owner)
-	exec(`INSERT INTO logistics_requirement_policies(market_code,wheel_type,purpose,enabled,required_documents)VALUES($1,'car','rides_and_packages',true,ARRAY['lasdri','driver_license'])`, market)
 	combined := get("/heroes/drivers/" + referral)
 	if combined["partnerType"] != "driver_and_dispatch" {
 		t.Fatal(combined)
 	}
 	seen := map[string]bool{}
-	for _, raw := range combined["requirements"].([]any) {
-		kind := raw.(map[string]any)["type"].(string)
+	for _, kind := range kinds(combined) {
 		if seen[kind] {
 			t.Fatal("duplicate requirement", kind)
 		}
 		seen[kind] = true
 	}
-	if !seen["identity"] || !seen["lasdri"] || !seen["driver_license"] {
+	if !seen["identity"] || !seen["driver_license"] || !seen["vehicle_license"] {
 		t.Fatal(combined)
 	}
 
@@ -224,7 +231,7 @@ func TestHeroesDispatchPartnerReferralAndRequirements(t *testing.T) {
 	exec(`INSERT INTO driver_profiles(driver_id,manual_verification_status)VALUES($1::uuid,'approved')`, other)
 	exec(`INSERT INTO logistics_partner_profiles(driver_id,wheel_type,purpose,carrier,max_weight_grams,package_slots,sizes)VALUES($1::uuid,'bicycle','packages','box',10000,1,ARRAY['small'])`, other)
 	exec(`INSERT INTO driver_documents(id,driver_id,type,status,storage_key,expires_at)VALUES(gen_random_uuid(),$1::uuid,'lasrra_lag_id','approved','private-document-key',now()+interval '1 day')`, other)
-	exec(`INSERT INTO logistics_partner_reviews(driver_id,policy_version,profile_version,status,reviewed_by,reason)VALUES($1::uuid,$2,1,'approved',$3::uuid,'Synthetic control')`, other, policy, staff)
+	approve(other)
 	fare, trip := uuid.NewString(), uuid.NewString()
 	exec(`INSERT INTO ride_fares(id,rider_id,package_slug,total_fare_minor,route)VALUES($1::uuid,$2::uuid,'sedan',100000,'{}')`, fare, rider)
 	exec(`INSERT INTO trips(id,rider_id,assigned_driver_id,ride_fare_id,status,completed_at,market_code)VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid,'completed',now(),$5)`, trip, rider, other, fare, market)

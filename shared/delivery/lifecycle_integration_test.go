@@ -139,11 +139,7 @@ func newFixture(t *testing.T) *fixture {
 	}
 	exec(`INSERT INTO driver_profiles(driver_id,manual_verification_status)VALUES($1::uuid,'approved')`, f.driver)
 	exec(`INSERT INTO logistics_partner_profiles(driver_id,wheel_type,purpose,carrier,max_weight_grams,package_slots,sizes)VALUES($1::uuid,'bicycle','packages','box',10000,1,ARRAY['small'])`, f.driver)
-	var policy int64
-	if e = p.QueryRow(ctx, `INSERT INTO logistics_requirement_policies(market_code,wheel_type,purpose,enabled)VALUES($1,'bicycle','packages',true)RETURNING version`, f.market).Scan(&policy); e != nil {
-		t.Fatal(e)
-	}
-	exec(`INSERT INTO logistics_partner_reviews(driver_id,policy_version,profile_version,status,reviewed_by,reason)VALUES($1::uuid,$2,1,'approved',$3::uuid,'Synthetic test review')`, f.driver, policy, f.admin)
+	approveTestPartner(t, p, f.driver)
 	exec(`INSERT INTO drivers(id,name,car_plate,package_slug,status)VALUES($1::uuid,'Test partner','','','offline')`, f.driver)
 	exec(`INSERT INTO operating_balance_policies(id,market_code,version,minimum_kobo,warning_kobo,allow_negative,maximum_negative_kobo,status,effective_from,created_by,approved_by,approved_at)VALUES($1::uuid,$2,1,0,0,false,0,'approved',now()-INTERVAL '1 day',$3::uuid,$4::uuid,now()) ON CONFLICT(market_code,version) DO NOTHING`, uuid.NewString(), f.market, f.admin, approver)
 	f.s = &Service{Pool: p, Routes: testRoutes{}, Key: bytes.Repeat([]byte{17}, 32), Files: &memoryFiles{data: map[string][]byte{}}}
@@ -801,7 +797,7 @@ func TestDeliveryScheduledClaimConcurrencyAndChanges(t *testing.T) {
 	}
 	exec(`INSERT INTO driver_profiles(driver_id,manual_verification_status)VALUES($1::uuid,'approved')`, f.other)
 	exec(`INSERT INTO logistics_partner_profiles(driver_id,wheel_type,purpose,carrier,max_weight_grams,package_slots,sizes)VALUES($1::uuid,'bicycle','packages','box',10000,1,ARRAY['small'])`, f.other)
-	exec(`INSERT INTO logistics_partner_reviews(driver_id,policy_version,profile_version,status,reviewed_by,reason)SELECT $1::uuid,policy_version,1,'approved',$3::uuid,'Synthetic second partner' FROM logistics_partner_reviews WHERE driver_id=$2::uuid`, f.other, f.driver, f.admin)
+	approveTestPartner(t, f.p, f.other)
 	v, e := f.s.Get(ctx, f.owner, id)
 	if e != nil {
 		t.Fatal(e)
@@ -1073,5 +1069,20 @@ func TestPaymentMethodsChangeForNewBookingsOnly(t *testing.T) {
 	}
 	if _, e = f.s.Quote(ctx, f.owner, f.draft); e == nil {
 		t.Fatal("disabled prepaid quoted")
+	}
+}
+
+// approveTestPartner gives a partner the normal approval a delivery needs
+// (migration 166): an approved, inspected vehicle and an approved application.
+// A bicycle needs no licence or vehicle papers by default.
+func approveTestPartner(t *testing.T, p *pgxpool.Pool, driver string) {
+	t.Helper()
+	ctx := context.Background()
+	if _, e := p.Exec(ctx, `WITH v AS (INSERT INTO driver_vehicle_records(id,driver_id,make,model,plate,is_active,review_status,approval_status,approved_at)VALUES(gen_random_uuid(),$1::uuid,'Test','Bicycle','',true,'approved','approved',now()+INTERVAL '1 hour') RETURNING id,inspection_revision)
+ INSERT INTO driver_inspections_records(id,driver_id,vehicle_id,status,vehicle_revision) SELECT gen_random_uuid(),$1::uuid,id,'completed',inspection_revision FROM v`, driver); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := p.Exec(ctx, `UPDATE driver_profiles SET manual_verification_status='approved',admin_status='approved',updated_at=now(),admin_reviewed_at=now() WHERE driver_id=$1::uuid`, driver); e != nil {
+		t.Fatal(e)
 	}
 }

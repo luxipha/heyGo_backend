@@ -20,15 +20,50 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/luxipha/heyGo_backend/shared/contracts"
+	"github.com/luxipha/heyGo_backend/shared/driverstate"
 	"github.com/luxipha/heyGo_backend/shared/storage"
 )
 
+// vehiclePhotoAngles are the pictures accepted for a car.
 var vehiclePhotoAngles = []string{"front", "rear", "left", "right", "front_interior", "rear_interior", "vin", "walkaround"}
 
-// requiredVehiclePhotoAngles are the pictures a driver must send. The
+// requiredVehiclePhotoAngles are the pictures required for a car. The
 // walkaround video is still accepted (the inspection platform may upload one)
 // but is no longer required.
 var requiredVehiclePhotoAngles = []string{"front", "rear", "left", "right", "front_interior", "rear_interior", "vin"}
+
+// Two-wheel vehicles have no interior or VIN. A motorbike shows its number
+// plate; both show the delivery box or bag.
+var requiredMotorcyclePhotoAngles = []string{"front", "rear", "left", "right", "plate", "delivery_box"}
+var requiredBicyclePhotoAngles = []string{"front", "rear", "left", "right", "delivery_box"}
+
+// requiredPhotoAngles returns the inspection pictures for a vehicle type.
+func requiredPhotoAngles(vehicleType string) []string {
+	switch vehicleType {
+	case driverstate.VehicleMotorcycle:
+		return requiredMotorcyclePhotoAngles
+	case driverstate.VehicleBicycle:
+		return requiredBicyclePhotoAngles
+	}
+	return requiredVehiclePhotoAngles
+}
+
+// allowedPhotoAngles is what may be uploaded for a vehicle type.
+func allowedPhotoAngles(vehicleType string) []string {
+	if vehicleType == driverstate.VehicleMotorcycle || vehicleType == driverstate.VehicleBicycle {
+		return append(append([]string{}, requiredPhotoAngles(vehicleType)...), "walkaround")
+	}
+	return vehiclePhotoAngles
+}
+
+// partnerVehicleType is the partner's chosen vehicle type (car by default).
+func partnerVehicleType(ctx context.Context, db interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, driver string) (string, error) {
+	var kind string
+	err := db.QueryRow(ctx, `SELECT driver_vehicle_kind($1::uuid)`, driver).Scan(&kind)
+	return kind, err
+}
 
 const maxVehiclePhotoBytes int64 = 10 * 1024 * 1024
 
@@ -48,7 +83,11 @@ func validateInspectionEvidence(ctx *gin.Context, tx pgx.Tx, driver, inspection 
 	if json.Unmarshal(snapshot, &record) != nil {
 		return fmt.Errorf("inspection snapshot is invalid")
 	}
-	for _, check := range vehicleConditionChecks {
+	vehicleType, err := partnerVehicleType(ctx.Request.Context(), tx, driver)
+	if err != nil {
+		return fmt.Errorf("vehicle type is unavailable")
+	}
+	for _, check := range conditionChecksFor(vehicleType) {
 		if record.Findings.Checks[check] != "pass" {
 			return fmt.Errorf("all safety checks must pass; %s is incomplete or failed", check)
 		}
@@ -58,9 +97,10 @@ func validateInspectionEvidence(ctx *gin.Context, tx pgx.Tx, driver, inspection 
 		// so no driver photos or walkaround video are required.
 		return nil
 	}
+	required := requiredPhotoAngles(vehicleType)
 	var count int
-	if err := tx.QueryRow(ctx.Request.Context(), `SELECT COUNT(DISTINCT angle) FROM driver_vehicle_photos WHERE driver_id=$1::uuid AND vehicle_revision=$2 AND superseded_at IS NULL AND angle=ANY($3)`, driver, revision, requiredVehiclePhotoAngles).Scan(&count); err != nil || count != len(requiredVehiclePhotoAngles) {
-		return fmt.Errorf("seven photos are required for this inspected vehicle revision")
+	if err := tx.QueryRow(ctx.Request.Context(), `SELECT COUNT(DISTINCT angle) FROM driver_vehicle_photos WHERE driver_id=$1::uuid AND vehicle_revision=$2 AND superseded_at IS NULL AND angle=ANY($3)`, driver, revision, required).Scan(&count); err != nil || count != len(required) {
+		return fmt.Errorf("%d photos are required for this inspected vehicle revision", len(required))
 	}
 	return nil
 }
@@ -79,7 +119,12 @@ func (a *adminAPI) reserveVehiclePhoto(ctx *gin.Context) {
 		SizeBytes       int64  `json:"sizeBytes"`
 		VehicleRevision int64  `json:"vehicleRevision"`
 	}
-	if ctx.ShouldBindJSON(&body) != nil || !oneOf(body.Angle, vehiclePhotoAngles...) || !validVehicleMedia(body.Angle, body.ContentType) || body.SizeBytes <= 0 || body.SizeBytes > maxVehicleEvidenceBytes(body.Angle) {
+	vehicleType, typeErr := partnerVehicleType(ctx.Request.Context(), a.vehicleDB(ctx), driver)
+	if typeErr != nil {
+		reviewFailure(ctx)
+		return
+	}
+	if ctx.ShouldBindJSON(&body) != nil || !oneOf(body.Angle, allowedPhotoAngles(vehicleType)...) || !validVehicleMedia(body.Angle, body.ContentType) || body.SizeBytes <= 0 || body.SizeBytes > maxVehicleEvidenceBytes(body.Angle) {
 		driverError(ctx, 400, "invalid_vehicle_photo", "Choose an image up to 10 MB or a walkaround MP4/MOV up to 200 MB")
 		return
 	}
@@ -249,15 +294,20 @@ func (a *adminAPI) submitVehiclePhoto(ctx *gin.Context) {
 // submitVehiclePhoto "frozen" check guards against a duplicate row: once
 // this exists, further uploads for the revision are rejected upstream.
 func markVehicleEvidenceComplete(ctx *gin.Context, tx pgx.Tx, driver string, revision int64) error {
-	var count int
-	if err := tx.QueryRow(ctx.Request.Context(), `SELECT COUNT(DISTINCT angle) FROM driver_vehicle_photos WHERE driver_id=$1::uuid AND vehicle_revision=$2 AND superseded_at IS NULL AND angle=ANY($3)`, driver, revision, requiredVehiclePhotoAngles).Scan(&count); err != nil {
+	vehicleType, err := partnerVehicleType(ctx.Request.Context(), tx, driver)
+	if err != nil {
 		return err
 	}
-	if count != len(requiredVehiclePhotoAngles) {
+	required := requiredPhotoAngles(vehicleType)
+	var count int
+	if err := tx.QueryRow(ctx.Request.Context(), `SELECT COUNT(DISTINCT angle) FROM driver_vehicle_photos WHERE driver_id=$1::uuid AND vehicle_revision=$2 AND superseded_at IS NULL AND angle=ANY($3)`, driver, revision, required).Scan(&count); err != nil {
+		return err
+	}
+	if count != len(required) {
 		return nil
 	}
 	id := uuid.New()
-	_, err := tx.Exec(ctx.Request.Context(), `INSERT INTO driver_inspections(id,driver_id,status,vehicle_revision,vehicle_snapshot,evidence_version) VALUES($1,$2::uuid,'report_received',$3,COALESCE((SELECT to_jsonb(v) FROM driver_vehicles v WHERE driver_id=$2::uuid),'{}'::jsonb),1)`, id, driver, revision)
+	_, err = tx.Exec(ctx.Request.Context(), `INSERT INTO driver_inspections(id,driver_id,status,vehicle_revision,vehicle_snapshot,evidence_version) VALUES($1,$2::uuid,'report_received',$3,COALESCE((SELECT to_jsonb(v) FROM driver_vehicles v WHERE driver_id=$2::uuid),'{}'::jsonb),1)`, id, driver, revision)
 	return err
 }
 

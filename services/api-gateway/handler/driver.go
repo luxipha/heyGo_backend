@@ -206,7 +206,17 @@ func (a *driverAPI) updateVehicle(ctx *gin.Context) {
 		Color string `json:"color"`
 		Plate string `json:"plate"`
 	}
-	if ctx.ShouldBindJSON(&body) != nil || strings.TrimSpace(body.Make) == "" || strings.TrimSpace(body.Model) == "" || strings.TrimSpace(body.Plate) == "" || len(body.Plate) > 30 || body.Year == nil || *body.Year < 1900 || *body.Year > time.Now().Year()+1 {
+	vehicleType, err := partnerVehicleType(ctx.Request.Context(), a.vehicleDB(ctx), driverID(ctx))
+	if err != nil {
+		driverError(ctx, http.StatusServiceUnavailable, "vehicle_unavailable", "Vehicle could not be updated")
+		return
+	}
+	if ctx.ShouldBindJSON(&body) != nil || strings.TrimSpace(body.Make) == "" || strings.TrimSpace(body.Model) == "" || len(body.Plate) > 30 || body.Year == nil || *body.Year < 1900 || *body.Year > time.Now().Year()+1 {
+		driverError(ctx, http.StatusBadRequest, "invalid_vehicle", "Make, model, year, and plate are required")
+		return
+	}
+	// A bicycle usually has no number plate, so it is optional there.
+	if strings.TrimSpace(body.Plate) == "" && vehicleType != driverstate.VehicleBicycle {
 		driverError(ctx, http.StatusBadRequest, "invalid_vehicle", "Make, model, year, and plate are required")
 		return
 	}
@@ -225,7 +235,7 @@ func (a *driverAPI) updateVehicle(ctx *gin.Context) {
 			return
 		}
 	}
-	_, err := a.vehicleDB(ctx).Exec(ctx.Request.Context(), `INSERT INTO driver_vehicle_records(driver_id) SELECT $1::uuid WHERE selected_driver_vehicle($1::uuid) IS NULL ON CONFLICT(driver_id) WHERE is_active DO NOTHING`, driverID(ctx))
+	_, err = a.vehicleDB(ctx).Exec(ctx.Request.Context(), `INSERT INTO driver_vehicle_records(driver_id) SELECT $1::uuid WHERE selected_driver_vehicle($1::uuid) IS NULL ON CONFLICT(driver_id) WHERE is_active DO NOTHING`, driverID(ctx))
 	if err == nil {
 		_, err = a.vehicleDB(ctx).Exec(ctx.Request.Context(), `UPDATE driver_vehicles SET make=$2,model=$3,model_year=$4,color=$5,plate=$6,inspection_revision=inspection_revision+1,review_status='pending',approval_status='pending',review_reason='',reviewed_at=NULL,updated_at=NOW() WHERE driver_id=$1::uuid`, driverID(ctx), strings.TrimSpace(body.Make), strings.TrimSpace(body.Model), *body.Year, strings.TrimSpace(body.Color), strings.TrimSpace(body.Plate))
 	}

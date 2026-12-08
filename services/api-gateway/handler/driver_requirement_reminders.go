@@ -58,7 +58,7 @@ var requirementLabels = map[string]string{
 const requirementReminderSQL = `
 SELECT u.id::TEXT, c.type, c.required_since, c.required_since + make_interval(days => c.grace_days) AS deadline, s.stage
 FROM driver_requirement_config c
-JOIN users u ON u.created_at < c.required_since AND u.active AND u.roles @> ARRAY['driver']
+JOIN users u ON u.created_at < c.required_since AND u.active AND u.roles @> ARRAY['driver'] AND driver_vehicle_kind(u.id)=c.vehicle_type
 CROSS JOIN LATERAL (SELECT CASE
   WHEN NOW() >= c.required_since + make_interval(days => c.grace_days) - INTERVAL '1 day' THEN '1_day'
   WHEN NOW() >= c.required_since + make_interval(days => c.grace_days) - INTERVAL '7 days' THEN '7_days'

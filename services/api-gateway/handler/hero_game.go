@@ -40,7 +40,7 @@ func heroXPKind(event string) string {
 }
 
 func defaultHeroGamePrefs() heroGamePrefs {
-	return heroGamePrefs{Goal: "Steady", Reminders: map[string]bool{"streak": true, "venue": true, "league": true, "tips": false}, ReminderTime: "6 pm", ShowOnLeague: true}
+	return heroGamePrefs{Goal: "Steady", Reminders: map[string]bool{"streak": true, "venue": true, "league": true, "tips": false, "drivers": true, "earnings": true}, ReminderTime: "6 pm", ShowOnLeague: true}
 }
 
 func (a *heroesAPI) readGamePrefs(c *gin.Context) (heroGamePrefs, bool, error) {
@@ -208,7 +208,7 @@ func (a *heroesAPI) saveGamePrefs(c *gin.Context) {
 		p.Goal = *b.Goal
 	}
 	for k, v := range b.Reminders {
-		if k != "streak" && k != "venue" && k != "league" && k != "tips" {
+		if k != "streak" && k != "venue" && k != "league" && k != "tips" && k != "drivers" && k != "earnings" {
 			driverError(c, 400, "invalid_prefs", "Unknown reminder")
 			return
 		}

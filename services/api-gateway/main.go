@@ -223,6 +223,15 @@ func main() {
 		OTPPepper:       []byte(env.GetString("OTP_PEPPER", "")),
 		ResendSecretKey: decodeHexKey(env.GetString("HEYGO_ADMIN_SETTINGS_KEY", "")),
 	}
+	// Local development only: SMS codes go to a file instead of the provider.
+	if outbox := env.GetString("LOCAL_SMS_OUTBOX_FILE", ""); outbox != "" {
+		sender, err := handler.NewLocalSMSOutbox(outbox, env.GetString("ENV", "development"))
+		if err != nil {
+			logs.L().Fatalw("refusing local SMS outbox", "error", err)
+		}
+		phoneAuth.Sender = sender
+		logs.L().Warnw("SMS codes are written to a local file, not sent", "file", outbox)
+	}
 	httpServer := NewhttpServer(httpAddr, bus, connManager, authMiddleware, users, pool, eventStore, files, origins, phoneAuth, readiness, pushHandler)
 	go func() {
 		if err := httpServer.run(ctx); err != nil && ctx.Err() == nil {

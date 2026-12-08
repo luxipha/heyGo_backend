@@ -62,13 +62,21 @@ func finishRiderPushDelivery(ctx context.Context, pool *pgxpool.Pool, j pendingP
 	_, _ = pool.Exec(ctx, `UPDATE rider_notification_push_deliveries SET status=CASE WHEN $3 THEN 'dead' ELSE 'pending' END,lease_until=NULL,next_attempt_at=NOW()+$4::INTERVAL,last_error=$5 WHERE id=$1 AND attempts=$2 AND status='processing'`, j.ID, j.Attempts, dead, delay.String(), reason)
 }
 
-// claimAnyPushDelivery serves riders and drivers first, then Heroes.
-func claimAnyPushDelivery(ctx context.Context, pool *pgxpool.Pool, riderFirst bool) (*pendingPushDelivery, error) {
-	j, e := claimDriverOrRiderPushDelivery(ctx, pool, riderFirst)
-	if e != nil || j != nil {
-		return j, e
+// Rotate between mobile, Heroes and Admin queues so a busy audience cannot starve another.
+func claimAnyPushDelivery(ctx context.Context, pool *pgxpool.Pool, turn int) (*pendingPushDelivery, error) {
+	claimers := []func(context.Context, *pgxpool.Pool) (*pendingPushDelivery, error){
+		func(ctx context.Context, pool *pgxpool.Pool) (*pendingPushDelivery, error) {
+			return claimDriverOrRiderPushDelivery(ctx, pool, turn%2 == 0)
+		},
+		claimHeroPushDelivery, claimAdminPushDelivery,
 	}
-	return claimHeroPushDelivery(ctx, pool)
+	for offset := 0; offset < len(claimers); offset++ {
+		j, e := claimers[(turn+offset)%len(claimers)](ctx, pool)
+		if e != nil || j != nil {
+			return j, e
+		}
+	}
+	return nil, nil
 }
 func claimDriverOrRiderPushDelivery(ctx context.Context, pool *pgxpool.Pool, riderFirst bool) (*pendingPushDelivery, error) {
 	if riderFirst && riderPushEnabled() {
@@ -87,6 +95,9 @@ func claimDriverOrRiderPushDelivery(ctx context.Context, pool *pgxpool.Pool, rid
 	return nil, nil
 }
 func sendClaimedPush(ctx context.Context, pool *pgxpool.Pool, s *fcmSender, j pendingPushDelivery) error {
+	if j.Audience == "admin" {
+		return sendAdminPush(ctx, pool, s, j)
+	}
 	if j.Audience == "hero" {
 		return sendHeroPush(ctx, pool, s, j)
 	}

@@ -75,7 +75,7 @@ func permissionsForRoles(roles []string) []string {
 }
 
 func adminRoutePermission(method, path string) string {
-	if path == "/admin/auth/me" || path == "/admin/auth/logout" {
+	if path == "/admin/notifications" || path == "/admin/notifications/:notificationID/read" || path == "/admin/notification-preferences" || path == "/admin/notification-devices" || path == "/admin/notification-devices/:deviceID" || path == "/admin/auth/me" || path == "/admin/auth/logout" {
 		return "authenticated"
 	}
 	read := method == http.MethodGet

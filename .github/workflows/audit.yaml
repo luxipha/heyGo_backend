@@ -74,6 +74,13 @@ jobs:
           go test -race -v ./services/api-gateway/handler -run 'TestHeroStages|TestHeroRank|TestHeroes|TestAdminMonnify'
           go test -race -v ./shared/referrals
 
+      - name: Run isolated web notification integration tests
+        env:
+          WEB_NOTIFICATIONS_TEST_DATABASE_URL: postgres://heygo:heygo-test@localhost:5432/heygo_web_notifications_test?sslmode=disable
+        run: |
+          docker exec "${{ job.services.postgres.id }}" createdb -U heygo heygo_web_notifications_test
+          go test -race -v ./services/api-gateway/handler -run '^TestWebNotificationEventsAndAccess$' -count=1
+
       - name: Validate HeyGo automation
         run: python3 tools/skills/test_tools.py
 

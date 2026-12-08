@@ -121,13 +121,11 @@ func TestDeliveryJobStackKeepsOtherAssignments(t *testing.T) {
 	}
 
 	// Dispatch and accept a delivery while an actual passenger assignment remains active.
-	vehicle := uuid.NewString()
-	exec(`INSERT INTO driver_vehicle_records(id,driver_id,make,model,plate,package_slug,is_active,review_status,approval_status,approved_at)VALUES($1::uuid,$2::uuid,'Toyota','Corolla','TEST-MIXED','sedan',true,'approved','approved',now())`, vehicle, f.driver)
-	var policy int64
-	if e = f.p.QueryRow(ctx, `INSERT INTO logistics_requirement_policies(market_code,wheel_type,purpose,enabled)VALUES($1,'car','rides_and_packages',true)RETURNING version`, f.market).Scan(&policy); e != nil {
-		t.Fatal(e)
-	}
-	exec(`INSERT INTO logistics_partner_reviews(driver_id,policy_version,profile_version,vehicle_id,status,reviewed_by,reason)VALUES($1::uuid,$2,1,$3::uuid,'approved',$4::uuid,'Synthetic mixed-stack approval')`, f.driver, policy, vehicle, f.admin)
+	// The partner now drives a car offering rides and packages: the car's papers
+	// and licence are approved, and staff ticked packages.
+	exec(`UPDATE driver_vehicle_records SET make='Toyota',model='Corolla',plate='TEST-MIXED',package_slug='sedan' WHERE driver_id=$1::uuid AND is_active`, f.driver)
+	exec(`INSERT INTO driver_documents_records(id,driver_id,type,status,storage_key,vehicle_id)SELECT gen_random_uuid(),$1::uuid,kind,'approved','synthetic/'||kind,CASE WHEN kind='driver_license' THEN NULL ELSE v.id END FROM unnest(ARRAY['driver_license','vehicle_license','auto_insurance']) kind,driver_vehicle_records v WHERE v.driver_id=$1::uuid AND v.is_active`, f.driver)
+	exec(`UPDATE driver_profiles SET packages_status='approved',updated_at=now(),admin_reviewed_at=now() WHERE driver_id=$1::uuid`, f.driver)
 	exec(`UPDATE drivers SET status='on_trip',available=false WHERE id=$1::uuid`, f.driver)
 	offer(candidate)
 	accept(candidate)

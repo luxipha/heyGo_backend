@@ -48,12 +48,13 @@ func TestSaveDriverRequirementOnRealSchema(t *testing.T) {
 			t.Fatalf("%s %v: want %d got %d %s", kind, body, want, recorder.Code, recorder.Body.String())
 		}
 	}
-	state := func(kind string) (mode string, since *string) {
-		if err := pool.QueryRow(ctx, `SELECT mode,required_since::text FROM driver_requirement_config WHERE type=$1`, kind).Scan(&mode, &since); err != nil {
+	stateFor := func(vehicle, kind string) (mode string, since *string) {
+		if err := pool.QueryRow(ctx, `SELECT mode,required_since::text FROM driver_requirement_config WHERE type=$1 AND vehicle_type=$2`, kind, vehicle).Scan(&mode, &since); err != nil {
 			t.Fatal(err)
 		}
 		return
 	}
+	state := func(kind string) (string, *string) { return stateFor("car", kind) }
 	var mode string
 	var since *string
 	if mode, _ = state("vehicle_inspection"); mode != "off" {
@@ -75,4 +76,19 @@ func TestSaveDriverRequirementOnRealSchema(t *testing.T) {
 		t.Fatalf("audit rows = %d err %v, want 2", audits, err)
 	}
 	save("vehicle_inspection", map[string]any{"mode": "off"}, http.StatusOK)
+
+	// Each vehicle type has its own settings; a missing type means car.
+	save("hackney_permit", map[string]any{"vehicleType": "tricycle", "mode": "required"}, http.StatusBadRequest)
+	carHackney, _ := state("hackney_permit")
+	save("hackney_permit", map[string]any{"vehicleType": "motorcycle", "mode": "required", "graceDays": 0}, http.StatusOK)
+	if mode, _ = stateFor("motorcycle", "hackney_permit"); mode != "required" {
+		t.Fatalf("motorcycle hackney = %q, want required", mode)
+	}
+	if mode, _ = state("hackney_permit"); mode != carHackney {
+		t.Fatalf("saving the motorcycle setting changed the car setting to %q", mode)
+	}
+	if mode, _ = stateFor("bicycle", "hackney_permit"); mode != "off" {
+		t.Fatalf("saving the motorcycle setting changed the bicycle setting to %q", mode)
+	}
+	save("hackney_permit", map[string]any{"vehicleType": "motorcycle", "mode": "off"}, http.StatusOK)
 }

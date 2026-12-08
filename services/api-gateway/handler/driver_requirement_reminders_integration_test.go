@@ -47,7 +47,8 @@ func TestRequirementRemindersOnRealSchema(t *testing.T) {
 	covered := driver(30)
 	exec(`INSERT INTO driver_vehicles(driver_id,make,model,plate,review_status,approval_status) VALUES($1::uuid,'Toyota','Corolla','QA2','approved','approved')`, covered)
 	exec(`INSERT INTO driver_documents(id,driver_id,type,status,storage_key,metadata) VALUES(gen_random_uuid(),$1::uuid,'hackney_permit','approved','k','{}'::jsonb)`, covered)
-	exec(`UPDATE driver_requirement_config SET mode='required',grace_days=14,required_since=now() WHERE type='hackney_permit'`)
+	exec(`UPDATE driver_requirement_config SET mode='required',grace_days=14,required_since=now() WHERE type='hackney_permit' AND vehicle_type='car'`)
+	defer exec(`UPDATE driver_requirement_config SET mode='off',required_since=NULL WHERE type='hackney_permit' AND vehicle_type='car'`)
 	newcomer := driver(0)
 	exec(`UPDATE users SET created_at=now()+interval '1 second' WHERE id=$1::uuid`, newcomer)
 
@@ -66,5 +67,4 @@ func TestRequirementRemindersOnRealSchema(t *testing.T) {
 	if notices(waiting) != 1 {
 		t.Fatal("the same stage was announced twice")
 	}
-	exec(`UPDATE driver_requirement_config SET mode='off',required_since=NULL WHERE type='hackney_permit'`)
 }

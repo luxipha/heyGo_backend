@@ -122,12 +122,12 @@ func TestHeroesPushDevicesAndDelivery(t *testing.T) {
 	if notes("venue_update") != 1 || count(`SELECT count(*) FROM hero_notification_push_deliveries p JOIN hero_notifications n ON n.id=p.notification_id WHERE n.hero_id=$1::uuid AND p.status='pending'`, hero) != 1 {
 		t.Fatal("owner joined should queue one push")
 	}
-	// Venue reminders off: no notification.
+	// Venue push off: retain the inbox event without queueing a delivery.
 	exec(`INSERT INTO hero_game_prefs(hero_id,onboarded,reminders)VALUES($1::uuid,TRUE,'{"streak":true,"venue":false}')`, hero)
 	exec(`UPDATE hero_venue_submissions SET stage='in_review' WHERE id=$1::uuid`, venue)
 	exec(`UPDATE hero_venue_submissions SET stage='live',live_at=now() WHERE id=$1::uuid`, venue)
-	if notes("venue_update") != 1 {
-		t.Fatal("venue update sent with venue reminders off")
+	if notes("venue_update") != 2 || count(`SELECT count(*) FROM hero_notification_push_deliveries p JOIN hero_notifications n ON n.id=p.notification_id WHERE n.hero_id=$1::uuid AND n.type='venue_update'`, hero) != 1 {
+		t.Fatal("disabled venue push must stay in the inbox without another delivery")
 	}
 	exec(`UPDATE hero_game_prefs SET reminders='{"streak":true,"venue":true}' WHERE hero_id=$1::uuid`, hero)
 

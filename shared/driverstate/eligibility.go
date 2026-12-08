@@ -8,10 +8,25 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// documentTypes are the documents every driver submits, in checklist order.
-// The driver's licence is always required; the rest follow the configuration
-// in driver_requirement_config (see migration 139).
+// documentTypes are the documents a partner submits, in checklist order.
+// The licence (driving licence for a car, rider's card for a motorbike) is
+// always required, and not asked of a bicycle; the rest follow the settings
+// for the partner's vehicle type in driver_requirement_config (migrations 139
+// and 166).
 var documentTypes = []string{"driver_license", "vehicle_license", "roadworthiness", "auto_insurance", "hackney_permit"}
+
+// Vehicle types. A partner with no logistics profile drives a car.
+const (
+	VehicleCar        = "car"
+	VehicleMotorcycle = "motorcycle"
+	VehicleBicycle    = "bicycle"
+)
+
+// VehicleTypes lists the vehicle types in display order.
+var VehicleTypes = []string{VehicleCar, VehicleMotorcycle, VehicleBicycle}
+
+// LicenceRequired reports whether a partner with this vehicle needs a licence.
+func LicenceRequired(vehicleType string) bool { return vehicleType != VehicleBicycle }
 
 const (
 	ModeRequired = "required"
@@ -56,10 +71,22 @@ func (c Config) Enforced(registeredAt, now time.Time) (enforced bool, graceUntil
 func DefaultConfig() Config { return Config{Mode: ModeRequired, GraceDays: 14} }
 
 type Eligibility struct {
+	// VehicleType is car, motorcycle or bicycle; it decides the checklist.
+	VehicleType string `json:"vehicleType"`
+	// Purpose is the partner's own service choice: rides, packages or
+	// rides_and_packages.
+	Purpose string `json:"purpose"`
+	// PackagesStatus is the staff tick for packages on a car partner's
+	// application: none, pending, approved or rejected. Two-wheel partners only
+	// carry packages, so their normal approval covers it and this stays none.
+	PackagesStatus     string        `json:"packagesStatus"`
+	PackagesReason     string        `json:"packagesReason,omitempty"`
 	Requirements       []Requirement `json:"requirements"`
 	Completed          int           `json:"completed"`
 	Required           int           `json:"required"`
 	AdminStatus        string        `json:"adminStatus"`
+	// EligibleToDrive keeps its passenger meaning: an approved car. Motorbikes
+	// and bicycles carry packages only (EligibleToDeliver).
 	EligibleToDrive    bool          `json:"eligibleToDrive"`
 	EligibleToDeliver  bool          `json:"eligibleToDeliver"`
 	EligibleToGoOnline bool          `json:"eligibleToGoOnline"`
@@ -73,9 +100,9 @@ func Read(ctx context.Context, pool interface {
 	var accountVerified bool
 	var manualVerification string
 	var inspection string
-	err := pool.QueryRow(ctx, `SELECT u.phone_verified_at IS NOT NULL OR u.email_verified,CASE WHEN COALESCE(p.manual_verification_status,'pending')='pending' AND NOT EXISTS(SELECT 1 FROM driver_identity_profiles ip WHERE ip.driver_id=u.id) THEN 'required' ELSE COALESCE(p.manual_verification_status,'required') END,COALESCE(p.admin_status,'pending'),
+	err := pool.QueryRow(ctx, `SELECT driver_vehicle_kind(u.id),COALESCE((SELECT lp.purpose FROM logistics_partner_profiles lp WHERE lp.driver_id=u.id),'rides'),COALESCE(p.packages_status,'none'),COALESCE(p.packages_reason,''),u.phone_verified_at IS NOT NULL OR u.email_verified,CASE WHEN COALESCE(p.manual_verification_status,'pending')='pending' AND NOT EXISTS(SELECT 1 FROM driver_identity_profiles ip WHERE ip.driver_id=u.id) THEN 'required' ELSE COALESCE(p.manual_verification_status,'required') END,COALESCE(p.admin_status,'pending'),
 		COALESCE((SELECT CASE WHEN i.vehicle_revision=COALESCE((SELECT v.inspection_revision FROM driver_vehicles v WHERE v.driver_id=u.id),0) THEN i.status ELSE 'required' END FROM driver_inspections i WHERE i.driver_id=u.id ORDER BY i.created_at DESC, i.id DESC LIMIT 1),'required')
-		FROM users u LEFT JOIN driver_profiles p ON p.driver_id=u.id WHERE u.id=$1::UUID AND 'driver'=ANY(u.roles)`, driverID).Scan(&accountVerified, &manualVerification, &result.AdminStatus, &inspection)
+		FROM users u LEFT JOIN driver_profiles p ON p.driver_id=u.id WHERE u.id=$1::UUID AND 'driver'=ANY(u.roles)`, driverID).Scan(&result.VehicleType, &result.Purpose, &result.PackagesStatus, &result.PackagesReason, &accountVerified, &manualVerification, &result.AdminStatus, &inspection)
 	if err != nil {
 		return Eligibility{}, fmt.Errorf("read driver eligibility: %w", err)
 	}
@@ -109,7 +136,7 @@ func Read(ctx context.Context, pool interface {
 		return Eligibility{}, err
 	}
 	rows.Close()
-	configs, registeredAt, err := readConfig(ctx, pool, driverID)
+	configs, registeredAt, err := readConfig(ctx, pool, driverID, result.VehicleType)
 	if err != nil {
 		return Eligibility{}, err
 	}
@@ -134,6 +161,9 @@ func Read(ctx context.Context, pool interface {
 	// Identity is always required.
 	result.Required++
 	for _, kind := range documentTypes {
+		if kind == "driver_license" && !LicenceRequired(result.VehicleType) {
+			continue
+		}
 		status := documents[kind]
 		if status == "" {
 			status = "required"
@@ -152,16 +182,17 @@ func Read(ctx context.Context, pool interface {
 	return result, nil
 }
 
-// readConfig loads the configurable requirements and when the driver registered.
+// readConfig loads the configurable requirements for the partner's vehicle
+// type and when the partner registered.
 func readConfig(ctx context.Context, pool interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 	Query(context.Context, string, ...any) (pgx.Rows, error)
-}, driverID string) (map[string]Config, time.Time, error) {
+}, driverID, vehicleType string) (map[string]Config, time.Time, error) {
 	var registeredAt time.Time
 	if err := pool.QueryRow(ctx, `SELECT created_at FROM users WHERE id=$1::UUID`, driverID).Scan(&registeredAt); err != nil {
 		return nil, time.Time{}, fmt.Errorf("read driver registration: %w", err)
 	}
-	rows, err := pool.Query(ctx, `SELECT type,mode,grace_days,required_since FROM driver_requirement_config`)
+	rows, err := pool.Query(ctx, `SELECT type,mode,grace_days,required_since FROM driver_requirement_config WHERE vehicle_type=$1`, vehicleType)
 	if err != nil {
 		return nil, time.Time{}, fmt.Errorf("read requirement config: %w", err)
 	}

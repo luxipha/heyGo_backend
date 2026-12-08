@@ -54,10 +54,10 @@ func TestHeroesDriverDetail(t *testing.T) {
 	exec(`INSERT INTO hero_referral_stages(id,referral_id,position,trip_target,reward_kobo,approval_mode)VALUES(gen_random_uuid(),$1::uuid,0,0,200000,'manual'),(gen_random_uuid(),$1::uuid,1,10,700000,'manual')`, referral)
 
 	var previous string
-	if err = pool.QueryRow(ctx, `SELECT mode FROM driver_requirement_config WHERE type='vehicle_inspection'`).Scan(&previous); err != nil {
+	if err = pool.QueryRow(ctx, `SELECT mode FROM driver_requirement_config WHERE type='vehicle_inspection' AND vehicle_type='car'`).Scan(&previous); err != nil {
 		t.Fatal(err)
 	}
-	defer exec(`UPDATE driver_requirement_config SET mode=$1 WHERE type='vehicle_inspection'`, previous)
+	defer exec(`UPDATE driver_requirement_config SET mode=$1 WHERE type='vehicle_inspection' AND vehicle_type='car'`, previous)
 
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
@@ -84,7 +84,7 @@ func TestHeroesDriverDetail(t *testing.T) {
 		return nil
 	}
 
-	exec(`UPDATE driver_requirement_config SET mode='optional' WHERE type='vehicle_inspection'`)
+	exec(`UPDATE driver_requirement_config SET mode='optional' WHERE type='vehicle_inspection' AND vehicle_type='car'`)
 	code, body, data := get("/heroes/drivers/"+referral, token)
 	if code != 200 {
 		t.Fatal(code, body)
@@ -144,7 +144,7 @@ func TestHeroesDriverDetail(t *testing.T) {
 		t.Fatal(body)
 	}
 
-	exec(`UPDATE driver_requirement_config SET mode='off' WHERE type='vehicle_inspection'`)
+	exec(`UPDATE driver_requirement_config SET mode='off' WHERE type='vehicle_inspection' AND vehicle_type='car'`)
 	if _, body, data = get("/heroes/drivers/"+referral, token); requirement(data, "vehicle_inspection") != nil {
 		t.Fatal("off requirement listed: " + body)
 	}

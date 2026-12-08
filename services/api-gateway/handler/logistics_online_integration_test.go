@@ -78,11 +78,11 @@ func TestDeliveryOnlyGoOnlineThroughHTTPAndDriverService(t *testing.T) {
 	exec(`INSERT INTO logistics_partner_profiles(driver_id,wheel_type,purpose,carrier,max_weight_grams,package_slots,sizes) VALUES($1::uuid,'bicycle','packages','box',10000,2,ARRAY['small'])`, owner)
 	exec(`INSERT INTO trip_geofences(id,kind,code,name,version,boundary,status,effective_from,created_by,approved_by,approved_at) VALUES($1::uuid,'market',$2,$2,1,ST_GeomFromText('MULTIPOLYGON(((130 20,131 20,131 21,130 21,130 20)))',4326),'approved',NOW()-INTERVAL '1 day',$3::uuid,$4::uuid,NOW())`, uuid.NewString(), market, staff, approver)
 	exec(`INSERT INTO operating_balance_policies(id,market_code,version,minimum_kobo,warning_kobo,allow_negative,maximum_negative_kobo,status,effective_from,created_by,approved_by,approved_at) VALUES($1::uuid,$2,1,0,0,false,0,'approved',NOW()-INTERVAL '1 day',$3::uuid,$4::uuid,NOW())`, uuid.NewString(), market, staff, approver)
-	var policy int64
-	if err = pool.QueryRow(ctx, `INSERT INTO logistics_requirement_policies(market_code,wheel_type,purpose,enabled) VALUES($1,'bicycle','packages',true) RETURNING version`, market).Scan(&policy); err != nil {
-		t.Fatal(err)
-	}
-	exec(`INSERT INTO logistics_partner_reviews(driver_id,policy_version,profile_version,status,reviewed_by,reason) VALUES($1::uuid,$2,1,'approved',$3::uuid,'Synthetic reviewed courier')`, owner, policy, staff)
+	// The normal approval (migration 166): an approved, inspected bicycle and an
+	// approved application. No separate delivery review.
+	exec(`WITH v AS (INSERT INTO driver_vehicle_records(id,driver_id,make,model,plate,is_active,review_status,approval_status,approved_at) VALUES(gen_random_uuid(),$1::uuid,'Test','Bicycle','',true,'approved','approved',NOW()+INTERVAL '1 hour') RETURNING id,inspection_revision)
+ INSERT INTO driver_inspections_records(id,driver_id,vehicle_id,status,vehicle_revision) SELECT gen_random_uuid(),$1::uuid,id,'completed',inspection_revision FROM v`, owner)
+	exec(`UPDATE driver_profiles SET admin_status='approved',updated_at=NOW(),admin_reviewed_at=NOW() WHERE driver_id=$1::uuid`, owner)
 	state, err := driverstate.Read(ctx, pool, owner)
 	if err != nil {
 		t.Fatal(err)
@@ -212,7 +212,8 @@ func TestDeliveryOnlyGoOnlineThroughHTTPAndDriverService(t *testing.T) {
 		t.Fatal("rejected legacy cancellation released custody", err)
 	}
 	// A changed declaration invalidates online approval on the next GPS refresh.
-	exec(`UPDATE logistics_partner_profiles SET version=2 WHERE driver_id=$1::uuid`, owner)
+	// Staff send the application back for review: the partner drops offline.
+	exec(`UPDATE driver_profiles SET admin_status='pending' WHERE driver_id=$1::uuid`, owner)
 	if _, err = repository.UpdateLocation(ctx, owner, 20.5, 130.5); err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +223,7 @@ func TestDeliveryOnlyGoOnlineThroughHTTPAndDriverService(t *testing.T) {
 	call("POST", "/driver/availability", `{"available":true}`, 403)
 	call("POST", "/driver/availability", `{"available":false}`, 200)
 	// The owning service also checks socket presence for direct registration.
-	exec(`UPDATE logistics_partner_reviews SET profile_version=2,reviewed_at=NOW() WHERE driver_id=$1::uuid`, owner)
+	exec(`UPDATE driver_profiles SET admin_status='approved',updated_at=NOW(),admin_reviewed_at=NOW() WHERE driver_id=$1::uuid`, owner)
 	exec(`DELETE FROM driver_socket_sessions WHERE driver_id=$1::uuid`, owner)
 	if _, err = repository.UpsertOnline(ctx, &driverpb.Driver{Id: owner}); err == nil {
 		t.Fatal("direct registration bypassed socket requirement")

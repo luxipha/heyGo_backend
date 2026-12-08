@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	gatewayauth "github.com/luxipha/heyGo_backend/services/api-gateway/auth"
 	"github.com/luxipha/heyGo_backend/shared/contracts"
+	"github.com/luxipha/heyGo_backend/shared/driverstate"
 	"github.com/luxipha/heyGo_backend/shared/messaging"
 	"github.com/luxipha/heyGo_backend/shared/messaging/pubsub"
 	"github.com/luxipha/heyGo_backend/shared/observe/logs"
@@ -259,6 +260,13 @@ func driversWSHandler(ctx *gin.Context, bus *pubsub.Client, connManager *messagi
 			if err != nil {
 				logs.L().Warnw("Failed to marshal driver trip response", "driverID", driverID, "error", err)
 				continue
+			}
+			// Record the tap while the offer is live, so a slow queue cannot
+			// expire an accept the driver made in time.
+			if dm.Type == contracts.DriverCmdTripAccept {
+				if _, err := pool.Exec(ctx.Request.Context(), driverstate.RecordAcceptSQL, response.TripID, driverID); err != nil {
+					logs.L().Warnw("failed to record driver accept time", "driverID", driverID, "tripID", response.TripID, "error", err)
+				}
 			}
 			// Notify trip service about trip acceptance/decline
 			if err := bus.Producer.SendMessageAndWait(ctx, dm.Type, &contracts.EventMessage{

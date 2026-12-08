@@ -25,7 +25,6 @@ func registerAdminReviewRoutes(group *gin.RouterGroup, a *adminAPI) {
 	group.POST("/drivers/:driverID/phone/request", a.requireCSRF, phoneLimiter.Middleware, func(c *gin.Context) { a.phoneAssist(c, false) })
 	group.POST("/drivers/:driverID/phone/confirm", a.requireCSRF, phoneLimiter.Middleware, func(c *gin.Context) { a.phoneAssist(c, true) })
 	group.GET("/drivers/:driverID/logistics-profile", a.logisticsPartner)
-	group.POST("/drivers/:driverID/logistics-review", a.requireCSRF, a.reviewLogisticsPartner)
 	group.GET("/drivers", a.listDrivers)
 	group.GET("/drivers/summary", a.partnerSummary)
 	group.GET("/drivers/:driverID/vehicles", a.vehicles)
@@ -51,6 +50,7 @@ func registerAdminReviewRoutes(group *gin.RouterGroup, a *adminAPI) {
 	group.GET("/drivers/:driverID/inspection/:inspectionID/report", withVehicleScope(a.pool, a.inspectionReport))
 	group.POST("/drivers/:driverID/inspection/:inspectionID/review", a.requireCSRF, withVehicleScope(a.pool, a.reviewInspection))
 	group.POST("/drivers/:driverID/approval", a.requireCSRF, withVehicleScope(a.pool, a.reviewDriver))
+	group.POST("/drivers/:driverID/packages-review", a.requireCSRF, a.reviewPackages)
 }
 
 func reviewDriverID(ctx *gin.Context) (string, bool) {
@@ -161,6 +161,9 @@ func (a *adminAPI) driverReview(ctx *gin.Context) {
 		return
 	}
 	data := gin.H{"driverId": id, "displayName": name, "applicationNumber": applicationNumber, "appliedAt": appliedAt, "adminStatus": adminStatus, "adminReason": adminReason, "manualVerification": gin.H{"status": manualStatus, "reason": manualReason, "reviewedAt": manualVerifiedAt, "faceMatch": faceMatch}, "identity": identity, "vehicle": vehicle, "eligibility": eligibility, "documents": documents, "inspection": inspection}
+	// The inspection photos and safety checks for this partner's vehicle type,
+	// so Admin never hard-codes the car list for a motorbike or bicycle.
+	data["inspectionRequirements"] = gin.H{"photoAngles": requiredPhotoAngles(eligibility.VehicleType), "safetyChecks": conditionChecksFor(eligibility.VehicleType)}
 	context, err := a.partnerContext(ctx, id)
 	if err != nil {
 		reviewFailure(ctx)
@@ -232,9 +235,24 @@ func (a *adminAPI) updateDriverVehicle(ctx *gin.Context) {
 		Plate            string          `json:"plate"`
 		VIN              string          `json:"vin"`
 	}
-	if ctx.ShouldBindJSON(&body) != nil || (body.CatalogueModelID == "" && (!validPackage(body.PackageSlug) || strings.TrimSpace(body.Make) == "" || strings.TrimSpace(body.Model) == "")) || strings.TrimSpace(body.Plate) == "" || body.Year < 1900 || body.Year > time.Now().Year()+1 || len(body.Plate) > 30 {
+	vehicleType, err := partnerVehicleType(ctx.Request.Context(), a.vehicleDB(ctx), driver)
+	if err != nil {
+		reviewFailure(ctx)
+		return
+	}
+	// Motorbikes and bicycles carry packages only: no ride package or catalogue
+	// model, and a bicycle usually has no number plate.
+	twoWheel := vehicleType != driverstate.VehicleCar
+	if ctx.ShouldBindJSON(&body) != nil || (body.CatalogueModelID == "" && ((!twoWheel && !validPackage(body.PackageSlug)) || strings.TrimSpace(body.Make) == "" || strings.TrimSpace(body.Model) == "")) || (strings.TrimSpace(body.Plate) == "" && vehicleType != driverstate.VehicleBicycle) || body.Year < 1900 || body.Year > time.Now().Year()+1 || len(body.Plate) > 30 {
 		driverError(ctx, http.StatusBadRequest, "invalid_vehicle", "Valid package, make, model, year, and plate are required")
 		return
+	}
+	if twoWheel {
+		if body.CatalogueModelID != "" || len(body.CategoryIDs) > 0 {
+			driverError(ctx, http.StatusBadRequest, "invalid_vehicle", "Ride categories apply to cars only")
+			return
+		}
+		body.PackageSlug = ""
 	}
 	if err := body.Findings.validate(); err != nil {
 		driverError(ctx, 400, "invalid_vehicle_findings", err.Error())
@@ -341,8 +359,27 @@ func (a *adminAPI) updateDriverVehicle(ctx *gin.Context) {
 		findings, _ := json.Marshal(body.Findings)
 		_, err = tx.Exec(ctx.Request.Context(), `UPDATE driver_vehicles SET findings=$2::jsonb,inspection_revision=inspection_revision+CASE WHEN catalogue_model_id IS NULL THEN 1 ELSE 0 END WHERE driver_id=$1::UUID`, driver, findings)
 	}
+	if err == nil && twoWheel {
+		// Two-wheelers skip the catalogue path, which is where cars record notes and VIN.
+		if len(body.ConditionNotes) > 2000 {
+			driverError(ctx, 400, "invalid_inspected_vehicle", "Condition notes must be 2000 characters or fewer")
+			return
+		}
+		_, err = tx.Exec(ctx.Request.Context(), `UPDATE driver_vehicles SET condition_notes=$2,vin=$3 WHERE driver_id=$1::UUID`, driver, strings.TrimSpace(body.ConditionNotes), body.VIN)
+	}
 	if err == nil && sameCar {
 		_, err = tx.Exec(ctx.Request.Context(), `INSERT INTO driver_vehicle_photos(id,driver_id,vehicle_revision,angle,storage_key,content_type,size_bytes,uploaded_by,uploader_type) SELECT gen_random_uuid(),p.driver_id,v.inspection_revision,p.angle,p.storage_key,p.content_type,p.size_bytes,p.uploaded_by,p.uploader_type FROM driver_vehicle_photos p JOIN driver_vehicles v ON v.driver_id=p.driver_id WHERE p.driver_id=$1::uuid AND p.vehicle_revision=$2 AND p.superseded_at IS NULL AND v.inspection_revision<>$2`, driver, previousRevision)
+	}
+	if err == nil && twoWheel && sameCar {
+		// A two-wheeler's inspection is the rider's photos plus the checks staff
+		// just saved; there is no partner report. Saving moved the vehicle to a
+		// new revision and carried the photos over, so open the photo inspection
+		// again at that revision (with the saved checks) for staff to complete.
+		var revision int64
+		err = tx.QueryRow(ctx.Request.Context(), `SELECT inspection_revision FROM driver_vehicles WHERE driver_id=$1::uuid`, driver).Scan(&revision)
+		if err == nil && revision != previousRevision {
+			err = markVehicleEvidenceComplete(ctx, tx, driver, revision)
+		}
 	}
 	if err == nil {
 		err = invalidateAdminApproval(ctx, tx, driver)
@@ -788,7 +825,9 @@ func (a *adminAPI) reviewInspection(ctx *gin.Context) {
 			return
 		}
 	}
-	tag, err := tx.Exec(ctx.Request.Context(), `UPDATE driver_inspections SET status=$1,outcome_reason=$2,reviewed_by=$3::UUID,updated_at=NOW() WHERE id=$4::UUID AND driver_id=$5::UUID AND status='report_received' AND (report_storage_key IS NOT NULL OR $6) AND id=(SELECT id FROM driver_inspections WHERE driver_id=$5::UUID ORDER BY created_at DESC,id DESC LIMIT 1)`, body.Status, body.Reason, currentAdmin(ctx).ID, inspection, driver, body.Override)
+	// A report file is the evidence for a car. A two-wheeler's evidence is its
+	// photos (evidence_version 1), already checked by validateInspectionEvidence.
+	tag, err := tx.Exec(ctx.Request.Context(), `UPDATE driver_inspections SET status=$1,outcome_reason=$2,reviewed_by=$3::UUID,updated_at=NOW() WHERE id=$4::UUID AND driver_id=$5::UUID AND status='report_received' AND (report_storage_key IS NOT NULL OR $6 OR (evidence_version=1 AND driver_vehicle_kind(driver_id)<>'car')) AND id=(SELECT id FROM driver_inspections WHERE driver_id=$5::UUID ORDER BY created_at DESC,id DESC LIMIT 1)`, body.Status, body.Reason, currentAdmin(ctx).ID, inspection, driver, body.Override)
 	if err != nil {
 		reviewFailure(ctx)
 		return
@@ -853,7 +892,7 @@ func (a *adminAPI) reviewDriver(ctx *gin.Context) {
 		err = tx.QueryRow(ctx.Request.Context(), `SELECT (u.phone_verified_at IS NOT NULL OR u.email_verified) AND p.manual_verification_status='approved' AND NOT EXISTS(SELECT 1 FROM driver_vehicles v WHERE v.driver_id=u.id AND v.catalogue_model_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM ride_categories c WHERE driver_category_eligible(v.driver_id,c.slug)))
 	   AND (NOT requirement_enforced(u.id,'vehicle_inspection') OR COALESCE((SELECT status='completed' AND vehicle_revision=COALESCE((SELECT inspection_revision FROM driver_vehicles WHERE driver_id=u.id),0) FROM driver_inspections WHERE driver_id=u.id ORDER BY created_at DESC,id DESC LIMIT 1),FALSE))
    AND NOT EXISTS(SELECT 1 FROM (VALUES('driver_license'),('vehicle_license'),('roadworthiness'),('auto_insurance'),('hackney_permit')) required(type)
-    WHERE (required.type='driver_license' OR requirement_enforced(u.id,required.type)) AND NOT COALESCE((SELECT status='approved' AND (expires_at IS NULL OR expires_at>NOW()) FROM driver_documents d WHERE d.driver_id=u.id AND d.type=required.type ORDER BY submitted_at DESC,id DESC LIMIT 1),FALSE))
+    WHERE ((required.type='driver_license' AND driver_vehicle_kind(u.id)<>'bicycle') OR requirement_enforced(u.id,required.type)) AND NOT COALESCE((SELECT status='approved' AND (expires_at IS NULL OR expires_at>NOW()) FROM driver_documents d WHERE d.driver_id=u.id AND d.type=required.type ORDER BY submitted_at DESC,id DESC LIMIT 1),FALSE))
 	   FROM users u JOIN driver_profiles p ON p.driver_id=u.id WHERE u.id=$1::UUID AND 'driver'=ANY(u.roles)`, driver).Scan(&ready)
 		if err != nil {
 			reviewFailure(ctx)

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	shareddb "github.com/luxipha/heyGo_backend/shared/db"
@@ -44,7 +45,8 @@ func TestDeliveryEligibilityAndExistingMatchingPredicate(t *testing.T) {
 	for _, id := range []string{owner, rider} {
 		exec(`INSERT INTO users(id,casper_id_user_id,human_id,roles) VALUES($1::uuid,$1,$1,ARRAY['rider','driver'])`, id)
 	}
-	exec(`UPDATE users SET phone_verified_at=NOW(),phone_e164='+2348098765432' WHERE id=$1::uuid`, owner)
+	phone := time.Now().UnixNano() % 10000000
+	exec(`UPDATE users SET phone_verified_at=NOW(),phone_e164=$2 WHERE id=$1::uuid`, owner, fmt.Sprintf("+23485%07d", phone))
 	exec(`INSERT INTO driver_profiles(driver_id,manual_verification_status) VALUES($1::uuid,'approved')`, owner)
 	exec(`INSERT INTO logistics_partner_profiles(driver_id,wheel_type,purpose,carrier,max_weight_grams,package_slots,sizes) VALUES($1::uuid,'bicycle','packages','box',10000,2,ARRAY['small','medium'])`, owner)
 	exec(`INSERT INTO ride_fares(id,rider_id,package_slug,total_fare_minor,route) VALUES($1::uuid,$2::uuid,'sedan',650000,'{}')`, fare, rider)
@@ -60,13 +62,13 @@ func TestDeliveryEligibilityAndExistingMatchingPredicate(t *testing.T) {
 			t.Fatalf("delivery candidate=%v want %v", got, want)
 		}
 	}
-	check(false) // No configured policy or reviewed declaration.
-	var policy int64
-	if err = tx.QueryRow(ctx, `INSERT INTO logistics_requirement_policies(market_code,wheel_type,purpose,enabled) VALUES($1,'bicycle','packages',true) RETURNING version`, market).Scan(&policy); err != nil {
-		t.Fatal(err)
-	}
-	check(false)
-	exec(`INSERT INTO logistics_partner_reviews(driver_id,policy_version,profile_version,status,reviewed_by,reason) VALUES($1::uuid,$2,1,'approved',$3::uuid,'Synthetic reviewed declaration')`, owner, policy, admin)
+	check(false) // Not approved yet.
+	// The normal approval (migration 166): an approved, inspected bicycle and an
+	// approved application. There is no separate delivery review.
+	exec(`WITH v AS (INSERT INTO driver_vehicle_records(id,driver_id,make,model,plate,is_active,review_status,approval_status,approved_at) VALUES(gen_random_uuid(),$1::uuid,'Test','Bicycle','',true,'approved','approved',NOW()+INTERVAL '1 hour') RETURNING id,inspection_revision)
+ INSERT INTO driver_inspections_records(id,driver_id,vehicle_id,status,vehicle_revision) SELECT gen_random_uuid(),$1::uuid,id,'completed',inspection_revision FROM v`, owner)
+	check(false) // The vehicle is inspected but the application is not approved.
+	exec(`UPDATE driver_profiles SET admin_status='approved',updated_at=NOW(),admin_reviewed_at=NOW() WHERE driver_id=$1::uuid`, owner)
 	check(true)
 	exec(`UPDATE logistics_trip_requirements SET weight_grams=10001 WHERE trip_id=$1::uuid`, trip)
 	check(false)
@@ -76,9 +78,6 @@ func TestDeliveryEligibilityAndExistingMatchingPredicate(t *testing.T) {
 	check(false)
 	exec(`UPDATE logistics_trip_requirements SET package_slots=1 WHERE trip_id=$1::uuid`, trip)
 	check(true)
-	exec(`UPDATE logistics_partner_profiles SET version=2 WHERE driver_id=$1::uuid`, owner)
-	check(false)
-	exec(`UPDATE logistics_partner_profiles SET version=1 WHERE driver_id=$1::uuid`, owner)
 	exec(`UPDATE users SET active=false WHERE id=$1::uuid`, owner)
 	check(false)
 	exec(`UPDATE users SET active=true WHERE id=$1::uuid`, owner)
@@ -118,24 +117,20 @@ func TestDeliveryEligibilityAndExistingMatchingPredicate(t *testing.T) {
 	exec(`DELETE FROM logistics_trip_requirements WHERE trip_id=$1::uuid`, trip)
 	matched(false)
 	exec(`INSERT INTO logistics_trip_requirements(trip_id,size,weight_grams) VALUES($1::uuid,'small',5000)`, trip)
-	// New required documents invalidate the old policy review and require evidence.
-	var next int64
-	if err = tx.QueryRow(ctx, `INSERT INTO logistics_requirement_policies(market_code,wheel_type,purpose,enabled,required_documents) VALUES($1,'bicycle','packages',true,ARRAY['lasrra_lag_id']) RETURNING version`, market).Scan(&next); err != nil {
-		t.Fatal(err)
-	}
+	// A newly required paper for bicycles blocks delivery until it is approved.
+	// (Rolled back with the transaction.)
+	exec(`UPDATE driver_requirement_config SET mode='required',required_since=NULL WHERE vehicle_type='bicycle' AND type='vehicle_license'`)
 	check(false)
-	exec(`INSERT INTO logistics_partner_reviews(driver_id,policy_version,profile_version,status,reviewed_by,reason) VALUES($1::uuid,$2,1,'approved',$3::uuid,'Synthetic review')`, owner, next, admin)
-	check(false)
-	exec(`INSERT INTO driver_documents_records(id,driver_id,type,status,storage_key,expires_at) VALUES($1::uuid,$2::uuid,'lasrra_lag_id','approved','synthetic',NOW()+INTERVAL '1 day')`, uuid.NewString(), owner)
+	exec(`INSERT INTO driver_documents_records(id,driver_id,type,status,storage_key,expires_at,vehicle_id) SELECT $1::uuid,$2::uuid,'vehicle_license','approved','synthetic',NOW()+INTERVAL '1 day',id FROM driver_vehicle_records WHERE driver_id=$2::uuid AND is_active`, uuid.NewString(), owner)
 	check(true)
 	exec(`UPDATE driver_documents_records SET expires_at=NOW()-INTERVAL '1 second' WHERE driver_id=$1::uuid`, owner)
 	check(false)
-	exec(`INSERT INTO logistics_requirement_policies(market_code,wheel_type,purpose,enabled) VALUES($1,'bicycle','packages',false)`, market)
-	check(false)
+	exec(`UPDATE driver_requirement_config SET mode='off' WHERE vehicle_type='bicycle' AND type='vehicle_license'`)
+	check(true)
 	// A previously passenger-approved car becomes packages-only without rewriting
 	// its passenger approval record, and must disappear from scheduled ride offers.
 	car, carFare, booking := uuid.NewString(), uuid.NewString(), uuid.NewString()
-	exec(`INSERT INTO users(id,casper_id_user_id,human_id,roles,phone_verified_at,phone_e164) VALUES($1::uuid,$1,$1,ARRAY['driver'],NOW(),'+2348098765433')`, car)
+	exec(`INSERT INTO users(id,casper_id_user_id,human_id,roles,phone_verified_at,phone_e164) VALUES($1::uuid,$1,$1,ARRAY['driver'],NOW(),$2)`, car, fmt.Sprintf("+23485%07d", (phone+1)%10000000))
 	exec(`INSERT INTO driver_profiles(driver_id,manual_verification_status,admin_status,admin_reviewed_at) VALUES($1::uuid,'approved','approved',NOW()+INTERVAL '1 second')`, car)
 	exec(`INSERT INTO driver_vehicles(driver_id,package_slug,make,model,plate,review_status,approval_status,approved_at) VALUES($1::uuid,'sedan','Toyota','Corolla','TEST-CAR','approved','approved',NOW()+INTERVAL '1 second')`, car)
 	for _, kind := range []string{"driver_license", "vehicle_license", "auto_insurance"} {

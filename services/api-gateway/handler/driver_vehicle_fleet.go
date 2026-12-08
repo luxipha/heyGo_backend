@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/luxipha/heyGo_backend/shared/contracts"
+	"github.com/luxipha/heyGo_backend/shared/driverstate"
 )
 
 // vehicleDatabase keeps selected-car work on one transaction/connection. The
@@ -204,7 +205,17 @@ func (a *driverAPI) addVehicle(c *gin.Context) {
 		Color string `json:"color"`
 		Plate string `json:"plate"`
 	}
-	if c.ShouldBindJSON(&b) != nil || strings.TrimSpace(b.Make) == "" || strings.TrimSpace(b.Model) == "" || strings.TrimSpace(b.Plate) == "" || len(b.Make) > 100 || len(b.Model) > 100 || len(b.Color) > 100 || len(b.Plate) > 30 || b.Year < 1900 || b.Year > time.Now().Year()+1 {
+	vehicleType, typeErr := partnerVehicleType(c.Request.Context(), a.pool, driverID(c))
+	if typeErr != nil {
+		reviewFailure(c)
+		return
+	}
+	if c.ShouldBindJSON(&b) != nil || strings.TrimSpace(b.Make) == "" || strings.TrimSpace(b.Model) == "" || len(b.Make) > 100 || len(b.Model) > 100 || len(b.Color) > 100 || len(b.Plate) > 30 || b.Year < 1900 || b.Year > time.Now().Year()+1 {
+		driverError(c, 400, "invalid_vehicle", "Make, model, year and plate are required")
+		return
+	}
+	// A bicycle usually has no number plate, so it is optional there.
+	if strings.TrimSpace(b.Plate) == "" && vehicleType != driverstate.VehicleBicycle {
 		driverError(c, 400, "invalid_vehicle", "Make, model, year and plate are required")
 		return
 	}
@@ -225,7 +236,7 @@ func (a *driverAPI) addVehicle(c *gin.Context) {
 	}
 	var count int
 	var duplicate, approved bool
-	e = tx.QueryRow(c.Request.Context(), `SELECT count(*),COALESCE(bool_or(upper(regexp_replace(plate,'[^a-zA-Z0-9]','','g'))=upper(regexp_replace($2,'[^a-zA-Z0-9]','','g'))),FALSE),COALESCE(bool_or(approval_status='approved'),FALSE) FROM driver_vehicle_records WHERE driver_id=$1::uuid`, owner, b.Plate).Scan(&count, &duplicate, &approved)
+	e = tx.QueryRow(c.Request.Context(), `SELECT count(*),COALESCE(bool_or($2<>'' AND upper(regexp_replace(plate,'[^a-zA-Z0-9]','','g'))=upper(regexp_replace($2,'[^a-zA-Z0-9]','','g'))),FALSE),COALESCE(bool_or(approval_status='approved'),FALSE) FROM driver_vehicle_records WHERE driver_id=$1::uuid`, owner, strings.TrimSpace(b.Plate)).Scan(&count, &duplicate, &approved)
 	if e != nil {
 		reviewFailure(c)
 		return

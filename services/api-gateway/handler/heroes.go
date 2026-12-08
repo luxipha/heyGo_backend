@@ -74,6 +74,8 @@ func registerHeroesRoutes(r *gin.Engine, pool *pgxpool.Pool) *heroesAPI {
 	g.GET("/game", a.game)
 	g.GET("/zones", a.zones)
 	g.POST("/game/prefs", a.saveGamePrefs)
+	g.GET("/notifications", a.notifications)
+	g.POST("/notifications/:notificationID/read", a.readNotification)
 	g.POST("/devices", a.registerDevice)
 	g.DELETE("/devices/:deviceID", a.removeDevice)
 	return a

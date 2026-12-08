@@ -251,7 +251,7 @@ func RunNotificationPushJobsOnce(ctx context.Context, pool *pgxpool.Pool, limit 
 		return fmt.Errorf("initialize FCM sender: %w", err)
 	}
 	for i := range min(limit, 100) {
-		job, err := claimAnyPushDelivery(ctx, pool, i%2 == 0)
+		job, err := claimAnyPushDelivery(ctx, pool, i)
 		if err != nil {
 			return fmt.Errorf("claim FCM delivery: %w", err)
 		}
@@ -267,11 +267,11 @@ func RunNotificationPushJobsOnce(ctx context.Context, pool *pgxpool.Pool, limit 
 func runNotificationPushWorker(ctx context.Context, pool *pgxpool.Pool, sender *fcmSender) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
-	riderFirst := true
+	turn := 0
 	for {
 		for {
-			job, err := claimAnyPushDelivery(ctx, pool, riderFirst)
-			riderFirst = !riderFirst
+			job, err := claimAnyPushDelivery(ctx, pool, turn)
+			turn = (turn + 1) % 6
 			if err != nil {
 				logs.L().Warnw("failed to claim FCM delivery job", "error", err)
 				break
@@ -338,6 +338,10 @@ func nullableNotificationDriverID(driverID string) any {
 }
 
 func finishPushDelivery(ctx context.Context, pool *pgxpool.Pool, job pendingPushDelivery, sendErr error) {
+	if job.Audience == "admin" {
+		finishAdminPushDelivery(ctx, pool, job, sendErr)
+		return
+	}
 	if job.Audience == "hero" {
 		finishHeroPushDelivery(ctx, pool, job, sendErr)
 		return

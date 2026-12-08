@@ -1,15 +1,18 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/luxipha/heyGo_backend/shared/contracts"
 	"github.com/luxipha/heyGo_backend/shared/logistics"
+	"github.com/luxipha/heyGo_backend/shared/messaging"
 )
 
 func (a *driverAPI) logisticsProfile(c *gin.Context) {
@@ -54,8 +57,9 @@ func (a *driverAPI) putLogisticsProfile(c *gin.Context) {
 		return
 	}
 	defer tx.Rollback(ctx)
-	// Serialize creation as well as updates for this account. It does not change
-	// driver online state, passenger approval, selected vehicle or active jobs.
+	// Serialize creation as well as updates for this account. Changing the
+	// vehicle type sends the application back for review (see
+	// applyPartnerChoiceChange); other choices leave the approval alone.
 	var owner string
 	err = tx.QueryRow(ctx, `SELECT id::text FROM users WHERE id=$1::uuid FOR UPDATE`, driverID(c)).Scan(&owner)
 	if err != nil {
@@ -63,7 +67,9 @@ func (a *driverAPI) putLogisticsProfile(c *gin.Context) {
 		return
 	}
 	var current int64
-	err = tx.QueryRow(ctx, `SELECT version FROM logistics_partner_profiles WHERE driver_id=$1::uuid`, owner).Scan(&current)
+	// No saved choice means the partner has been treated as a car doing rides.
+	previousWheel, previousPurpose := "car", "rides"
+	err = tx.QueryRow(ctx, `SELECT version,wheel_type,purpose FROM logistics_partner_profiles WHERE driver_id=$1::uuid`, owner).Scan(&current, &previousWheel, &previousPurpose)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		driverError(c, 503, "logistics_profile_unavailable", "Partner choices could not be saved")
 		return
@@ -80,6 +86,10 @@ func (a *driverAPI) putLogisticsProfile(c *gin.Context) {
 		driverError(c, 503, "logistics_profile_unavailable", "Partner choices could not be saved")
 		return
 	}
+	if err = applyPartnerChoiceChange(ctx, tx, owner, previousWheel, previousPurpose, p); err != nil {
+		driverError(c, 503, "logistics_profile_unavailable", "Partner choices could not be saved")
+		return
+	}
 	if tx.Commit(ctx) != nil {
 		driverError(c, 503, "logistics_profile_unavailable", "Refresh partner choices to confirm whether they were saved")
 		return
@@ -90,6 +100,8 @@ func (a *driverAPI) putLogisticsProfile(c *gin.Context) {
 
 // This read supports onboarding before going online. A requested market is
 // presentation context only; dispatch always resolves the persisted trip market.
+// Delivery readiness follows the normal approval (migration 166); the old
+// per-market policy is no longer consulted, so "policy" is always null.
 func (a *driverAPI) logisticsEligibility(c *gin.Context) {
 	market := c.Query("marketCode")
 	if len(market) > 64 {
@@ -103,18 +115,9 @@ func (a *driverAPI) logisticsEligibility(c *gin.Context) {
 		heroFailure(c)
 		return
 	}
+	c.Header("Cache-Control", "no-store")
 	if resolved == nil {
 		c.JSON(200, contracts.APIResponse{Data: gin.H{"eligibleForDelivery": false, "policy": nil, "reason": "market_required"}})
-		return
-	}
-	var policy logisticsPolicy
-	err = a.pool.QueryRow(ctx, `SELECT q.version,q.market_code,q.wheel_type,q.purpose,q.enabled,q.required_documents FROM logistics_requirement_policies q JOIN logistics_partner_profiles p ON p.wheel_type=q.wheel_type AND p.purpose=q.purpose WHERE p.driver_id=$1::uuid AND q.market_code=$2 ORDER BY q.version DESC LIMIT 1`, driverID(c), *resolved).Scan(&policy.Version, &policy.MarketCode, &policy.WheelType, &policy.Purpose, &policy.Enabled, &policy.RequiredDocuments)
-	if errors.Is(err, pgx.ErrNoRows) {
-		c.JSON(200, contracts.APIResponse{Data: gin.H{"eligibleForDelivery": false, "policy": nil, "reason": "policy_not_configured"}})
-		return
-	}
-	if err != nil {
-		heroFailure(c)
 		return
 	}
 	var ready bool
@@ -122,12 +125,59 @@ func (a *driverAPI) logisticsEligibility(c *gin.Context) {
 		heroFailure(c)
 		return
 	}
-	c.Header("Cache-Control", "no-store")
-	c.JSON(200, contracts.APIResponse{Data: gin.H{"eligibleForDelivery": ready, "policy": policy, "identityRequired": true}})
+	c.JSON(200, contracts.APIResponse{Data: gin.H{"eligibleForDelivery": ready, "policy": nil, "identityRequired": true}})
 }
 
 func (a *driverAPI) deliveryDispatchReady(c *gin.Context) bool {
 	var ready bool
 	e := a.pool.QueryRow(c.Request.Context(), `SELECT COALESCE(logistics_partner_ready($1::uuid,driver_market_at(l.location)),false) FROM users u LEFT JOIN driver_live_locations l ON l.driver_id=u.id WHERE u.id=$1::uuid`, driverID(c)).Scan(&ready)
 	return e == nil && ready
+}
+
+// applyPartnerChoiceChange keeps the application in step with the partner's
+// vehicle and service choices.
+//
+//   - A car partner who turns packages on (for the first time, or again after
+//     turning it off) waits for staff to tick packages. Turning it off clears
+//     the tick. Two-wheel partners carry packages only, so their normal approval
+//     covers it.
+//   - A new vehicle type means a different checklist, so the vehicle and the
+//     application go back for review and the partner goes offline.
+//
+// The packages columns never touch driver_profiles.updated_at, which would
+// invalidate the main approval.
+func applyPartnerChoiceChange(ctx context.Context, tx pgx.Tx, owner, previousWheel, previousPurpose string, next logistics.Profile) error {
+	if _, err := tx.Exec(ctx, `INSERT INTO driver_profiles(driver_id) VALUES($1::uuid) ON CONFLICT DO NOTHING`, owner); err != nil {
+		return err
+	}
+	hadPackages := previousWheel == "car" && previousPurpose != "rides"
+	wantsPackages := next.WheelType == "car" && next.Purpose != "rides"
+	switch {
+	case !wantsPackages:
+		if _, err := tx.Exec(ctx, `UPDATE driver_profiles SET packages_status='none',packages_reason='',packages_reviewed_by=NULL,packages_reviewed_at=NULL WHERE driver_id=$1::uuid AND packages_status<>'none'`, owner); err != nil {
+			return err
+		}
+	case !hadPackages || previousWheel != next.WheelType:
+		if _, err := tx.Exec(ctx, `UPDATE driver_profiles SET packages_status='pending',packages_reason='',packages_reviewed_by=NULL,packages_reviewed_at=NULL WHERE driver_id=$1::uuid`, owner); err != nil {
+			return err
+		}
+	}
+	if previousWheel == next.WheelType {
+		return nil
+	}
+	if _, err := tx.Exec(ctx, `UPDATE driver_vehicles SET inspection_revision=inspection_revision+1,review_status='pending',approval_status='pending',approved_at=NULL,review_reason='',reviewed_at=NULL,updated_at=NOW() WHERE driver_id=$1::uuid`, owner); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE driver_profiles SET admin_status='pending',admin_reason='',admin_reviewed_at=NULL,updated_at=NOW() WHERE driver_id=$1::uuid AND admin_status<>'pending'`, owner); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE drivers SET status=CASE WHEN status='on_trip' THEN status ELSE 'offline' END,available=FALSE,online_requested=FALSE,updated_at=NOW() WHERE id=$1::uuid`, owner); err != nil {
+		return err
+	}
+	raw, err := json.Marshal(map[string]string{"from": previousWheel, "to": next.WheelType})
+	if err != nil {
+		return err
+	}
+	_, err = messaging.AppendEventTx(ctx, tx, owner, uuid.NewString(), "driver.vehicle_type.changed", raw)
+	return err
 }

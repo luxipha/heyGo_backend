@@ -41,11 +41,11 @@ func TestDeliveryAcceptanceRejectsChangedProfileAfterOffer(t *testing.T) {
 	exec(`UPDATE users SET phone_verified_at=NOW(),phone_e164=$2 WHERE id=$1::uuid`, owner, fmt.Sprintf("+23481%07d", time.Now().UnixNano()%10000000))
 	exec(`INSERT INTO driver_profiles(driver_id,manual_verification_status) VALUES($1::uuid,'approved')`, owner)
 	exec(`INSERT INTO logistics_partner_profiles(driver_id,wheel_type,purpose,carrier,max_weight_grams,package_slots,sizes) VALUES($1::uuid,'bicycle','packages','box',10000,1,ARRAY['small'])`, owner)
-	var policy int64
-	if err = pool.QueryRow(ctx, `INSERT INTO logistics_requirement_policies(market_code,wheel_type,purpose,enabled) VALUES($1,'bicycle','packages',true) RETURNING version`, market).Scan(&policy); err != nil {
-		t.Fatal(err)
-	}
-	exec(`INSERT INTO logistics_partner_reviews(driver_id,policy_version,profile_version,status,reviewed_by,reason) VALUES($1::uuid,$2,1,'approved',$3::uuid,'Synthetic review')`, owner, policy, admin)
+	// The normal approval (migration 166): an approved, inspected bicycle and an
+	// approved application.
+	exec(`WITH v AS (INSERT INTO driver_vehicle_records(id,driver_id,make,model,plate,is_active,review_status,approval_status,approved_at) VALUES(gen_random_uuid(),$1::uuid,'Test','Bicycle','',true,'approved','approved',NOW()+INTERVAL '1 hour') RETURNING id,inspection_revision)
+ INSERT INTO driver_inspections_records(id,driver_id,vehicle_id,status,vehicle_revision) SELECT gen_random_uuid(),$1::uuid,id,'completed',inspection_revision FROM v`, owner)
+	exec(`UPDATE driver_profiles SET admin_status='approved',updated_at=NOW(),admin_reviewed_at=NOW() WHERE driver_id=$1::uuid`, owner)
 	exec(`INSERT INTO ride_fares(id,rider_id,package_slug,total_fare_minor,route) VALUES($1::uuid,$2::uuid,'sedan',650000,'{}')`, fare, rider)
 	exec(`INSERT INTO trips(id,rider_id,ride_fare_id,status,market_code) VALUES($1::uuid,$2::uuid,$3::uuid,'assigned',$4)`, trip, rider, fare, market)
 	exec(`INSERT INTO logistics_trip_requirements(trip_id,size,weight_grams) VALUES($1::uuid,'small',5000)`, trip)
@@ -55,7 +55,8 @@ func TestDeliveryAcceptanceRejectsChangedProfileAfterOffer(t *testing.T) {
 	if err = pool.QueryRow(ctx, `SELECT logistics_trip_candidate($1::uuid,$2::uuid)`, owner, trip).Scan(&ready); err != nil || !ready {
 		t.Fatalf("initial candidate %v %v", ready, err)
 	}
-	exec(`UPDATE logistics_partner_profiles SET version=2 WHERE driver_id=$1::uuid`, owner)
+	// The partner narrows what they carry after the offer: the package no longer fits.
+	exec(`UPDATE logistics_partner_profiles SET version=2,sizes=ARRAY['envelope'] WHERE driver_id=$1::uuid`, owner)
 	if _, err = NewPostgresRepository(pool).UpdateWithDriver(ctx, trip, &pb.TripDriver{Id: owner}); err == nil {
 		t.Fatal("accepted a profile changed after the offer")
 	}

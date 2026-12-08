@@ -20,7 +20,7 @@ var auditSafeFields = map[string]bool{
 	"enabled": true, "sortOrder": true, "assignedAdminId": true,
 	"restricted": true, "kind": true, "rankMinimumTrips": true, "rankTripRequirements": true,
 	"resendEnabled": true, "smtpEnabled": true, "primaryProvider": true, "fallbackEnabled": true, "passwordChanged": true,
-	"amountKobo": true, "maxRequestKobo": true, "maxDailyKobo": true,
+	"amountKobo": true, "maxRequestKobo": true, "maxDailyKobo": true, "vehicleType": true,
 }
 
 func safeAuditObject(value any) map[string]any {

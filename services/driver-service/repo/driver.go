@@ -391,7 +391,7 @@ func (r *postgresDriverRepo) ExpireOffers(ctx context.Context, limit int) ([]Ret
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	rows, err := tx.Query(ctx, `SELECT trip_id::TEXT,driver_id::TEXT,trip_payload FROM driver_assignments WHERE status='offered' AND expires_at<=NOW() ORDER BY expires_at FOR UPDATE SKIP LOCKED LIMIT $1`, limit)
+	rows, err := tx.Query(ctx, `SELECT trip_id::TEXT,driver_id::TEXT,trip_payload FROM driver_assignments WHERE status='offered' AND ((accept_requested_at IS NULL AND expires_at<=NOW()) OR accept_requested_at<=NOW()-`+driverstate.AcceptGraceSQL+`) ORDER BY expires_at FOR UPDATE SKIP LOCKED LIMIT $1`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -464,7 +464,9 @@ func (r *postgresDriverRepo) expireMatchingDeadlines(ctx context.Context, limit 
 		return err
 	}
 	defer tx.Rollback(ctx)
-	rows, err := tx.Query(ctx, `SELECT id::TEXT FROM trips WHERE status IN ('pending','assigned') AND matching_deadline<=NOW() ORDER BY matching_deadline FOR UPDATE SKIP LOCKED LIMIT $1`, limit)
+	rows, err := tx.Query(ctx, `SELECT t.id::TEXT FROM trips t WHERE t.status IN ('pending','assigned') AND t.matching_deadline<=NOW()
+		AND NOT EXISTS(SELECT 1 FROM driver_assignments a WHERE a.trip_id=t.id AND a.status='offered' AND a.accept_requested_at<t.matching_deadline AND a.accept_requested_at>NOW()-`+driverstate.AcceptGraceSQL+`)
+		ORDER BY t.matching_deadline FOR UPDATE OF t SKIP LOCKED LIMIT $1`, limit)
 	if err != nil {
 		return err
 	}

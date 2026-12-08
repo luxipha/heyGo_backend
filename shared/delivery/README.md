@@ -9,7 +9,7 @@ Partners may hold multiple accepted delivery jobs and one passenger ride. One pe
 
 Migrations 142–156 are required. Migrations do not enable delivery pricing,
 approve partners or configure production services. A market must have an approved,
-effective geofence; delivery document policies/reviews and commercial rates must
+effective geofence; partners must be approved through the driver approval, and commercial rates must
 be explicitly configured by authorized staff. Rate versions are immutable;
 replaced/disabled rates invalidate unbooked quotes. Bookings retain their rate.
 
@@ -70,8 +70,10 @@ respective roles. All private delivery responses are `Cache-Control: no-store`.
 Staff delivery details include addresses and package context; full phone numbers
 require the existing support-contact permission.
 
-Previously implemented `/driver/logistics-profile`, `/driver/logistics-eligibility`
-and Admin logistics requirement/review routes remain authoritative for onboarding.
+`/driver/logistics-profile` records the partner's vehicle type and services.
+Since migration 166, onboarding follows the one driver approval with a
+checklist per vehicle type (`docs/DISPATCH_PARTNER_VERIFICATION.md`); the Admin
+logistics requirement and review endpoints are deleted.
 
 ## Payloads and states
 

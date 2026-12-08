@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/luxipha/heyGo_backend/services/trip-service/types"
 	"github.com/luxipha/heyGo_backend/shared/contracts"
+	"github.com/luxipha/heyGo_backend/shared/driverstate"
 	pb "github.com/luxipha/heyGo_backend/shared/proto/trip"
 	"github.com/luxipha/heyGo_backend/shared/tripstate"
 	sharedtypes "github.com/luxipha/heyGo_backend/shared/types"
@@ -365,7 +366,9 @@ func (r *postgresTripRepo) UpdateWithDriver(ctx context.Context, tripID string, 
 		  AND ((NOT EXISTS(SELECT 1 FROM logistics_trip_requirements delivery WHERE delivery.trip_id=t.id)
               AND NOT EXISTS(SELECT 1 FROM logistics_partner_profiles p WHERE p.driver_id=d.id AND (p.wheel_type<>'car' OR p.purpose='packages')))
               OR logistics_trip_candidate(d.id,t.id))
-		  AND a.status='offered' AND a.expires_at>NOW() AND COALESCE(t.matching_deadline,t.created_at+INTERVAL '2 minutes')>NOW() AND t.status IN ('pending','assigned')`, tripID, driver.Id)
+		  AND a.status='offered' AND `+driverstate.AcceptInTimeSQL+`
+		  AND (COALESCE(t.matching_deadline,t.created_at+INTERVAL '2 minutes')>NOW() OR a.accept_requested_at<COALESCE(t.matching_deadline,t.created_at+INTERVAL '2 minutes'))
+		  AND t.status IN ('pending','assigned')`, tripID, driver.Id)
 	if err != nil {
 		return nil, fmt.Errorf("accept trip: %w", err)
 	}

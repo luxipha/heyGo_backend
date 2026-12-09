@@ -166,7 +166,7 @@ func Lookup(ctx context.Context, q querier, code, target string) (Referrer, erro
 	if !s.Enabled {
 		return r, fmt.Errorf("%w: %s", ErrUnavailable, s.DisabledNotice)
 	}
-	err = q.QueryRow(ctx, `SELECT u.id::text,split_part(COALESCE(NULLIF(dp.display_name,''),NULLIF(rp.display_name,''),'Member'),' ',1),c.code,c.inviter_role FROM referral_codes c JOIN users u ON u.id=c.user_id LEFT JOIN driver_profiles dp ON dp.driver_id=u.id LEFT JOIN rider_profiles rp ON rp.rider_id=u.id WHERE c.code=$1 AND u.active AND (c.inviter_role='driver' OR $2='rider') AND NOT EXISTS(SELECT 1 FROM simulation_participants sp WHERE sp.actor_user_id=u.id)`, code, target).Scan(&r.ID, &r.Name, &r.Code, &r.Role)
+	err = q.QueryRow(ctx, `SELECT u.id::text,split_part(COALESCE(`+IdentityNameSQL("u.id")+`,NULLIF(dp.display_name,''),NULLIF(rp.display_name,''),'Member'),' ',1),c.code,c.inviter_role FROM referral_codes c JOIN users u ON u.id=c.user_id LEFT JOIN driver_profiles dp ON dp.driver_id=u.id LEFT JOIN rider_profiles rp ON rp.rider_id=u.id WHERE c.code=$1 AND u.active AND (c.inviter_role='driver' OR $2='rider') AND NOT EXISTS(SELECT 1 FROM simulation_participants sp WHERE sp.actor_user_id=u.id)`, code, target).Scan(&r.ID, &r.Name, &r.Code, &r.Role)
 	if errors.Is(err, pgx.ErrNoRows) && target == "driver" {
 		err = q.QueryRow(ctx, `SELECT id::text,split_part(name,' ',1),referral_code,'hero' FROM heroes_accounts WHERE referral_code=$1 AND active`, code).Scan(&r.ID, &r.Name, &r.Code, &r.Role)
 	}
@@ -285,6 +285,13 @@ func OwnCode(ctx context.Context, pool *pgxpool.Pool, user, role string) (string
 	}
 	err = pool.QueryRow(ctx, `SELECT code FROM referral_codes WHERE user_id=$1::uuid AND inviter_role=$2`, user, role).Scan(&code)
 	return code, err
+}
+
+// IdentityNameSQL is the verified name from a driver's identity step for the
+// user id expression col, or NULL. Account shows this name, and approval does
+// not copy it into driver_profiles.display_name, so read it first.
+func IdentityNameSQL(col string) string {
+	return `(SELECT NULLIF(BTRIM(CONCAT_WS(' ',ip.first_name,ip.last_name)),'') FROM driver_identity_profiles ip WHERE ip.driver_id=` + col + `)`
 }
 
 // Progress counts only real completed trips created after attribution, within the

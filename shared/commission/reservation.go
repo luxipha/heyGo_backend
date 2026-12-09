@@ -23,9 +23,13 @@ func Reserve(ctx context.Context, tx pgx.Tx, trip, driver, policy string, amount
 	if err := tx.QueryRow(ctx, `SELECT balance_kobo-refund_reserved_kobo-commission_reserved_kobo FROM driver_operating_accounts WHERE driver_id=$1::uuid FOR UPDATE`, driver).Scan(&available); err != nil {
 		return err
 	}
+	floor, err := marketFloor(ctx, tx, trip)
+	if err != nil {
+		return err
+	}
 	var held int64
 	var owner, state string
-	err := tx.QueryRow(ctx, `SELECT driver_id::text,reserved_kobo,state FROM service_commission_reservations WHERE trip_id=$1::uuid FOR UPDATE`, trip).Scan(&owner, &held, &state)
+	err = tx.QueryRow(ctx, `SELECT driver_id::text,reserved_kobo,state FROM service_commission_reservations WHERE trip_id=$1::uuid FOR UPDATE`, trip).Scan(&owner, &held, &state)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
@@ -38,14 +42,23 @@ func Reserve(ctx context.Context, tx pgx.Tx, trip, driver, policy string, amount
 	if state != "held" {
 		held = 0
 	}
-	if amount-held > available {
+	if amount-held > available+floor {
 		return ErrInsufficientBalance
 	}
-	if _, err = tx.Exec(ctx, `UPDATE driver_operating_accounts SET commission_reserved_kobo=commission_reserved_kobo+$2,updated_at=now() WHERE driver_id=$1::uuid`, driver, amount-held); err != nil {
+	// Reservation row first: the account guard reads held rows for the floor.
+	if _, err = tx.Exec(ctx, `INSERT INTO service_commission_reservations(trip_id,driver_id,policy_id,reserved_kobo,state)VALUES($1::uuid,$2::uuid,$3::uuid,$4,'held') ON CONFLICT(trip_id)DO UPDATE SET driver_id=excluded.driver_id,policy_id=excluded.policy_id,reserved_kobo=excluded.reserved_kobo,state='held',updated_at=now()`, trip, driver, policy, amount); err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO service_commission_reservations(trip_id,driver_id,policy_id,reserved_kobo,state)VALUES($1::uuid,$2::uuid,$3::uuid,$4,'held') ON CONFLICT(trip_id)DO UPDATE SET driver_id=excluded.driver_id,policy_id=excluded.policy_id,reserved_kobo=excluded.reserved_kobo,state='held',updated_at=now()`, trip, driver, policy, amount)
+	_, err = tx.Exec(ctx, `UPDATE driver_operating_accounts SET commission_reserved_kobo=commission_reserved_kobo+$2,updated_at=now() WHERE driver_id=$1::uuid`, driver, amount-held)
 	return err
+}
+
+// marketFloor is the approved negative allowance of the trip's market in kobo
+// (0 when the market does not allow a negative Operating Balance).
+func marketFloor(ctx context.Context, tx pgx.Tx, trip string) (int64, error) {
+	var floor int64
+	err := tx.QueryRow(ctx, `SELECT COALESCE((SELECT operating_negative_floor_kobo(market_code) FROM trips WHERE id=$1::uuid),0)`, trip).Scan(&floor)
+	return floor, err
 }
 
 func Release(ctx context.Context, tx pgx.Tx, trip string) error {
@@ -87,7 +100,11 @@ func closeReservation(ctx context.Context, tx pgx.Tx, trip string, charge *int64
 	if amount < 0 {
 		return errors.New("invalid commission amount")
 	}
-	if balance-amount < refund+reserved-held {
+	floor, err := marketFloor(ctx, tx, trip)
+	if err != nil {
+		return err
+	}
+	if balance-amount+floor < refund+reserved-held {
 		return ErrInsufficientBalance
 	}
 	if _, err = tx.Exec(ctx, `UPDATE driver_operating_accounts SET balance_kobo=balance_kobo-$2,commission_reserved_kobo=commission_reserved_kobo-$3,updated_at=now() WHERE driver_id=$1::uuid`, driver, amount, held); err != nil {

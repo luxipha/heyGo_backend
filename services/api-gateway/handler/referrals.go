@@ -109,7 +109,7 @@ func referralReferrer(c *gin.Context, pool *pgxpool.Pool) {
 		return
 	}
 	var name, code string
-	e := pool.QueryRow(ctx, `SELECT split_part(COALESCE(h.name,dp.display_name,rp.display_name,'Member'),' ',1),COALESCE(h.referral_code,rc.code) FROM referral_attributions a LEFT JOIN heroes_accounts h ON h.id=a.hero_id LEFT JOIN referral_codes rc ON rc.user_id=a.inviter_id AND rc.inviter_role=a.inviter_role LEFT JOIN driver_profiles dp ON dp.driver_id=a.inviter_id LEFT JOIN rider_profiles rp ON rp.rider_id=a.inviter_id WHERE a.invitee_id=$1::uuid UNION ALL SELECT split_part(h.name,' ',1),h.referral_code FROM heroes_referrals r JOIN heroes_accounts h ON h.id=r.hero_id WHERE r.driver_id=$1::uuid`, u.ID).Scan(&name, &code)
+	e := pool.QueryRow(ctx, `SELECT split_part(COALESCE(h.name,`+referrals.IdentityNameSQL("a.inviter_id")+`,dp.display_name,rp.display_name,'Member'),' ',1),COALESCE(h.referral_code,rc.code) FROM referral_attributions a LEFT JOIN heroes_accounts h ON h.id=a.hero_id LEFT JOIN referral_codes rc ON rc.user_id=a.inviter_id AND rc.inviter_role=a.inviter_role LEFT JOIN driver_profiles dp ON dp.driver_id=a.inviter_id LEFT JOIN rider_profiles rp ON rp.rider_id=a.inviter_id WHERE a.invitee_id=$1::uuid UNION ALL SELECT split_part(h.name,' ',1),h.referral_code FROM heroes_referrals r JOIN heroes_accounts h ON h.id=r.hero_id WHERE r.driver_id=$1::uuid`, u.ID).Scan(&name, &code)
 	if errors.Is(e, pgx.ErrNoRows) {
 		heroData(c, gin.H{"referrer": nil, "canEnterCode": open})
 		return
@@ -149,7 +149,7 @@ func referralSummary(c *gin.Context, pool *pgxpool.Pool, role string) {
 		referralError(c, e)
 		return
 	}
-	rows, e := pool.Query(ctx, `SELECT a.id::text,split_part(COALESCE(NULLIF(dp.display_name,''),NULLIF(rp.display_name,''),'Member'),' ',1),right(COALESCE(u.phone_e164,''),4),a.invitee_role,`+referrals.ProgressSQL+`,a.trip_target,a.qualified_at,a.credited_at,a.deadline_at FROM referral_attributions a JOIN users u ON u.id=a.invitee_id LEFT JOIN driver_profiles dp ON dp.driver_id=u.id LEFT JOIN rider_profiles rp ON rp.rider_id=u.id WHERE a.inviter_id=$1::uuid AND a.inviter_role=$2 ORDER BY a.linked_at DESC,a.id DESC LIMIT 51 OFFSET $3`, u.ID, role, offset)
+	rows, e := pool.Query(ctx, `SELECT a.id::text,split_part(COALESCE(`+referrals.IdentityNameSQL("u.id")+`,NULLIF(dp.display_name,''),NULLIF(rp.display_name,''),'Member'),' ',1),right(COALESCE(u.phone_e164,''),4),a.invitee_role,`+referrals.ProgressSQL+`,a.trip_target,a.qualified_at,a.credited_at,a.deadline_at FROM referral_attributions a JOIN users u ON u.id=a.invitee_id LEFT JOIN driver_profiles dp ON dp.driver_id=u.id LEFT JOIN rider_profiles rp ON rp.rider_id=u.id WHERE a.inviter_id=$1::uuid AND a.inviter_role=$2 ORDER BY a.linked_at DESC,a.id DESC LIMIT 51 OFFSET $3`, u.ID, role, offset)
 	if e != nil {
 		referralError(c, e)
 		return
@@ -247,7 +247,7 @@ func (a *adminAPI) referralRewards(c *gin.Context) {
 		driverError(c, 400, "invalid_status", "Invalid status")
 		return
 	}
-	rows, e := a.pool.Query(c.Request.Context(), `SELECT a.id::text,COALESCE(NULLIF(dp.display_name,''),NULLIF(rp.display_name,''),h.name,'Member'),COALESCE(NULLIF(idp.display_name,''),NULLIF(irp.display_name,''),'Member'),a.inviter_role,a.invitee_role,a.reward_kobo,a.trip_target,`+referrals.ProgressSQL+`,a.linked_at,a.qualified_at,a.credited_at,a.settings_version,a.deadline_at,COALESCE(a.inviter_id::text,a.hero_id::text) FROM referral_attributions a LEFT JOIN heroes_accounts h ON h.id=a.hero_id LEFT JOIN driver_profiles dp ON dp.driver_id=a.inviter_id LEFT JOIN rider_profiles rp ON rp.rider_id=a.inviter_id LEFT JOIN driver_profiles idp ON idp.driver_id=a.invitee_id LEFT JOIN rider_profiles irp ON irp.rider_id=a.invitee_id WHERE NOT EXISTS(SELECT 1 FROM hero_referral_stages hs WHERE hs.referral_id=a.id) AND ($1='all' OR ($1='pending' AND a.qualified_at IS NOT NULL AND a.credited_at IS NULL) OR ($1='credited' AND a.credited_at IS NOT NULL) OR ($1='progress' AND a.qualified_at IS NULL)) ORDER BY a.linked_at DESC,a.id DESC LIMIT 51 OFFSET $2`, status, offset)
+	rows, e := a.pool.Query(c.Request.Context(), `SELECT a.id::text,COALESCE(`+referrals.IdentityNameSQL("a.inviter_id")+`,NULLIF(dp.display_name,''),NULLIF(rp.display_name,''),h.name,'Member'),COALESCE(`+referrals.IdentityNameSQL("a.invitee_id")+`,NULLIF(idp.display_name,''),NULLIF(irp.display_name,''),'Member'),a.inviter_role,a.invitee_role,a.reward_kobo,a.trip_target,`+referrals.ProgressSQL+`,a.linked_at,a.qualified_at,a.credited_at,a.settings_version,a.deadline_at,COALESCE(a.inviter_id::text,a.hero_id::text) FROM referral_attributions a LEFT JOIN heroes_accounts h ON h.id=a.hero_id LEFT JOIN driver_profiles dp ON dp.driver_id=a.inviter_id LEFT JOIN rider_profiles rp ON rp.rider_id=a.inviter_id LEFT JOIN driver_profiles idp ON idp.driver_id=a.invitee_id LEFT JOIN rider_profiles irp ON irp.rider_id=a.invitee_id WHERE NOT EXISTS(SELECT 1 FROM hero_referral_stages hs WHERE hs.referral_id=a.id) AND ($1='all' OR ($1='pending' AND a.qualified_at IS NOT NULL AND a.credited_at IS NULL) OR ($1='credited' AND a.credited_at IS NOT NULL) OR ($1='progress' AND a.qualified_at IS NULL)) ORDER BY a.linked_at DESC,a.id DESC LIMIT 51 OFFSET $2`, status, offset)
 	if e != nil {
 		referralError(c, e)
 		return

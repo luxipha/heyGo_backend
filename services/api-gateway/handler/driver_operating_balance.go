@@ -16,6 +16,7 @@ func readDriverOperatingBalance(ctx context.Context, pool *pgxpool.Pool, id stri
 	var minimum, warning int64
 	var topupMinimum, topupMaximum *int64
 	var locationFresh bool
+	var floor int64
 	err := pool.QueryRow(ctx, `SELECT COALESCE((SELECT balance_kobo FROM driver_operating_accounts WHERE driver_id=$1::UUID),0),
 		(SELECT driver_market_at(location) FROM driver_live_locations WHERE driver_id=$1::UUID),
 		COALESCE((SELECT recorded_at>=NOW()-INTERVAL '30 minutes' FROM driver_live_locations WHERE driver_id=$1::UUID),FALSE),
@@ -28,7 +29,8 @@ func readDriverOperatingBalance(ctx context.Context, pool *pgxpool.Pool, id stri
 		(SELECT MIN(topup_minimum_kobo) FROM operating_balance_policies WHERE market_code=(SELECT driver_market_at(location) FROM driver_live_locations WHERE driver_id=$1::UUID)
 		 AND status='approved' AND effective_from<=NOW() AND (effective_until IS NULL OR effective_until>NOW())),
 		(SELECT MIN(topup_maximum_kobo) FROM operating_balance_policies WHERE market_code=(SELECT driver_market_at(location) FROM driver_live_locations WHERE driver_id=$1::UUID)
-		 AND status='approved' AND effective_from<=NOW() AND (effective_until IS NULL OR effective_until>NOW()))`, id).Scan(&balance, &market, &locationFresh, &policyCount, &minimum, &warning, &topupMinimum, &topupMaximum)
+		 AND status='approved' AND effective_from<=NOW() AND (effective_until IS NULL OR effective_until>NOW())),
+		operating_negative_floor_kobo((SELECT driver_market_at(location) FROM driver_live_locations WHERE driver_id=$1::UUID))`, id).Scan(&balance, &market, &locationFresh, &policyCount, &minimum, &warning, &topupMinimum, &topupMaximum, &floor)
 	if err != nil {
 		return nil, err
 	}
@@ -36,11 +38,16 @@ func readDriverOperatingBalance(ctx context.Context, pool *pgxpool.Pool, id stri
 	if policyCount == 1 {
 		minimumValue, warningValue = minimum, warning
 	}
+	// Where the market allows a negative balance, partners work until they
+	// reach its floor (negativeFloorKobo, e.g. 200000 = -₦2,000).
+	balanceAllowsWork := balance >= minimum || (floor > 0 && balance > -floor)
 	return gin.H{"currency": "NGN", "balanceKobo": balance, "marketCode": market,
 		"minimumKobo": minimumValue, "warningKobo": warningValue,
+		"negativeFloorKobo": floor,
 		"topupMinimumKobo": topupMinimum, "topupMaximumKobo": topupMaximum,
-		"locationFresh": locationFresh, "canGoOnline": locationFresh && policyCount == 1 && balance >= minimum,
-		"lowBalance": policyCount == 1 && balance < minimum}, nil
+		"locationFresh": locationFresh, "canGoOnline": locationFresh && policyCount == 1 && balanceAllowsWork,
+		"lowBalance": policyCount == 1 && balance < minimum,
+		"jobsPaused": policyCount == 1 && !balanceAllowsWork}, nil
 }
 
 func (a *driverAPI) operatingBalance(ctx *gin.Context) {

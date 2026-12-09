@@ -24,9 +24,9 @@ type outboxTestPublisher struct {
 }
 
 func TestOutboxPubSubGatewayReplayDeduplicates(t *testing.T) {
-	url, projectID := os.Getenv("TEST_DATABASE_URL"), os.Getenv("TEST_GCP_PROJECT_ID")
+	url, projectID := os.Getenv("MESSAGING_TEST_DATABASE_URL"), os.Getenv("TEST_GCP_PROJECT_ID")
 	if url == "" || projectID == "" || os.Getenv("PUBSUB_EMULATOR_HOST") == "" {
-		t.Skip("TEST_DATABASE_URL, TEST_GCP_PROJECT_ID, and PUBSUB_EMULATOR_HOST are required")
+		t.Skip("MESSAGING_TEST_DATABASE_URL, TEST_GCP_PROJECT_ID, and PUBSUB_EMULATOR_HOST are required")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
@@ -114,9 +114,9 @@ func TestOutboxPubSubGatewayReplayDeduplicates(t *testing.T) {
 }
 
 func TestOfferExpiryAndReassignmentCommitWithEvents(t *testing.T) {
-	url := os.Getenv("TEST_DATABASE_URL")
+	url := os.Getenv("MESSAGING_TEST_DATABASE_URL")
 	if url == "" {
-		t.Skip("TEST_DATABASE_URL is not configured")
+		t.Skip("MESSAGING_TEST_DATABASE_URL is not configured")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -224,9 +224,9 @@ func (p *outboxTestPublisher) SendMessageAndWait(_ context.Context, _ string, me
 }
 
 func TestOutboxRetriesWithStableIDAfterAcknowledgedPublishAndFailedCommit(t *testing.T) {
-	url := os.Getenv("TEST_DATABASE_URL")
+	url := os.Getenv("MESSAGING_TEST_DATABASE_URL")
 	if url == "" {
-		t.Skip("TEST_DATABASE_URL is not configured")
+		t.Skip("MESSAGING_TEST_DATABASE_URL is not configured")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()

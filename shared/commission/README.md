@@ -27,9 +27,17 @@ quotes without a service commission policy.
 
 Accepting an Express offer or claiming a scheduled delivery atomically reserves
 floor(quoted fare * commissionBps / 10000). Available funds exclude both refund
-and other commission reservations. The existing market minimum and statutory
-arrears checks also apply. Insufficient funds reject acceptance; they do not
-create debt. Repeated acceptance does not duplicate a hold.
+and other commission reservations. The statutory arrears check also applies.
+
+Negative floor (migration 169): where the market's approved Operating Balance
+policy allows a negative balance, the hold and its settlement may take the
+balance down to -maximum_negative_kobo (Lagos: -₦2,000), so a new partner can
+work before topping up; referral rewards and top-ups repay it first. Matching
+only offers a delivery to partners who can cover its commission within that
+floor (`driver_commission_coverable`), and partners at or below the floor get
+no offers (`driver_balance_eligible`). Without a negative allowance the rule is
+unchanged: available >= commission. Beyond the floor, acceptance is rejected;
+it does not create debt. Repeated acceptance does not duplicate a hold.
 
 Before pickup, cancellation releases the hold in full. The policy explicitly
 requires cancellationBeforePickupBps=0 for this launch. Ordinary cancellation
@@ -45,7 +53,7 @@ Collection acknowledgement is a rider assertion, not bank verification.
 
 The generic Reserve helper supports funded increases or releases if a future
 service changes its fare. Settle deducts the actual fee and releases the hold
-atomically, and rejects an unfunded increase rather than introducing debt.
+atomically, and rejects an increase beyond the market floor.
 Current delivery fares are fixed to the quote; this change adds no repricing UI.
 All other Operating Balance debits are prevented from spending held funds.
 

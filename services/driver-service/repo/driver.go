@@ -268,8 +268,20 @@ func (r *postgresDriverRepo) MatchAndReserve(ctx context.Context, tripID, packag
 				return nil, err
 			}
 		}
-		delete(fields, "pickupMetadata")
-		delete(fields, "destinationMetadata")
+		// Area only before acceptance: the rider can judge the job, while the
+		// sender's and recipient's exact addresses stay private until accepted.
+		// The trip event carries no places, so read them from the trip's fare.
+		var pickupPlace, destinationPlace []byte
+		if err = tx.QueryRow(ctx, `SELECT f.pickup_metadata,f.destination_metadata FROM trips t JOIN ride_fares f ON f.id=t.ride_fare_id WHERE t.id=$1::uuid`, tripID).Scan(&pickupPlace, &destinationPlace); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+		for key, place := range map[string][]byte{"pickupMetadata": pickupPlace, "destinationMetadata": destinationPlace} {
+			if area := driverstate.DeliveryOfferArea(place); area != nil {
+				fields[key] = area
+			} else {
+				delete(fields, key)
+			}
+		}
 		delete(fields, "pickupNote")
 		tripJSON, err = json.Marshal(fields)
 		if err != nil {

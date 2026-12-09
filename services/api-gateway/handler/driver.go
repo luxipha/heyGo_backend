@@ -425,8 +425,9 @@ func (a *driverAPI) readActiveJob(ctx *gin.Context, jobID string) (*activeTripDa
 			fields["routes"], _ = json.Marshal(routes)
 		}
 		route, _ = json.Marshal(fields)
-		trip.PickupMetadata = nil
-		trip.DestinationMetadata = nil
+		// Area only until accepted, as in the live offer.
+		trip.PickupMetadata = driverstate.DeliveryOfferArea(trip.PickupMetadata)
+		trip.DestinationMetadata = driverstate.DeliveryOfferArea(trip.DestinationMetadata)
 		trip.PickupNote = ""
 	}
 	trip.Route = route
@@ -619,11 +620,12 @@ func (a *driverAPI) availability(ctx *gin.Context) {
 			return
 		}
 		var policyCount int
-		var minimum, balance int64
+		var minimum, balance, floor int64
 		err = a.vehicleDB(ctx).QueryRow(ctx.Request.Context(), `SELECT COUNT(*),COALESCE(MIN(minimum_kobo),0),
-			COALESCE((SELECT balance_kobo FROM driver_operating_accounts WHERE driver_id=$1::UUID),0)
+			COALESCE((SELECT balance_kobo FROM driver_operating_accounts WHERE driver_id=$1::UUID),0),
+			operating_negative_floor_kobo($2)
 			FROM operating_balance_policies WHERE market_code=$2 AND status='approved'
-			AND effective_from<=NOW() AND (effective_until IS NULL OR effective_until>NOW())`, driverID(ctx), *market).Scan(&policyCount, &minimum, &balance)
+			AND effective_from<=NOW() AND (effective_until IS NULL OR effective_until>NOW())`, driverID(ctx), *market).Scan(&policyCount, &minimum, &balance, &floor)
 		if err != nil {
 			driverError(ctx, http.StatusServiceUnavailable, "availability_unavailable", "Availability is unavailable")
 			return
@@ -632,7 +634,9 @@ func (a *driverAPI) availability(ctx *gin.Context) {
 			driverError(ctx, http.StatusConflict, "market_unavailable", "Unable to go online in this area right now")
 			return
 		}
-		if balance < minimum {
+		// A market with a negative allowance lets partners work until they
+		// reach its floor (same rule as driver_balance_eligible for offers).
+		if balance < minimum && (floor == 0 || balance <= -floor) {
 			driverError(ctx, http.StatusConflict, "operating_balance_low", "Top up your operating balance to continue driving")
 			return
 		}

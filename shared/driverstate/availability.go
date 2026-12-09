@@ -16,6 +16,6 @@ func AvailabilityPredicateForTrip(market, packageSlug, point, radius, trip strin
  AND EXISTS(SELECT 1 FROM driver_socket_sessions s WHERE s.driver_id=d.id AND s.expires_at>NOW())
  AND d.online_market_code=%s AND driver_market_at(d.location)=%s
  AND l.recorded_at>=NOW()-INTERVAL '30 minutes'
- AND driver_balance_eligible(d.id,d.online_market_code)
- AND ST_DWithin(d.location,%s,%s) AND driver_schedule_allows(d.id,%s)`, trip, packageSlug, trip, trip, trip, market, market, point, radius, trip)
+ AND driver_balance_eligible(d.id,d.online_market_code) AND driver_commission_coverable(d.id,%s)
+ AND ST_DWithin(d.location,%s,%s) AND driver_schedule_allows(d.id,%s)`, trip, packageSlug, trip, trip, trip, market, market, trip, point, radius, trip)
 }

@@ -402,12 +402,25 @@ func TestDeliveryActualDispatchAndCancellationRelease(t *testing.T) {
 	exec(`INSERT INTO driver_socket_sessions(driver_id,session_id,expires_at)VALUES($1::uuid,$2::uuid,now()+INTERVAL '1 hour')`, f.driver, uuid.NewString())
 	exec(`UPDATE drivers SET available=true,status='available',online_requested=true,online_market_code=$2,location=ST_SetSRID(ST_MakePoint(124.5,15.5),4326)::geography WHERE id=$1::uuid`, f.driver, f.market)
 	exec(`INSERT INTO service_commission_policies(id,service,market_code,enabled,commission_bps,cancellation_before_pickup_bps,return_fare_bps,reason,created_by)VALUES($1::uuid,'logistics.express',$2,true,2000,0,2500,'Synthetic acceptance fee',$3::uuid)`, uuid.NewString(), f.market, f.admin)
-	id := f.book(t)
-	var payload []byte
-	if e := f.p.QueryRow(ctx, `SELECT payload FROM trip_event_outbox WHERE trip_id=$1::uuid AND topic=$2 ORDER BY id LIMIT 1`, id, contracts.TripEventCreated).Scan(&payload); e != nil {
-		t.Fatal(e)
-	}
 	drivers := driverrepo.NewPostgresDriverRepository(f.p)
+	booked := func() (string, []byte) {
+		t.Helper()
+		id := f.book(t)
+		var payload []byte
+		if e := f.p.QueryRow(ctx, `SELECT payload FROM trip_event_outbox WHERE trip_id=$1::uuid AND topic=$2 ORDER BY id LIMIT 1`, id, contracts.TripEventCreated).Scan(&payload); e != nil {
+			t.Fatal(e)
+		}
+		return id, payload
+	}
+	// Offers go only to partners who can cover the commission (no negative
+	// allowance in this market): ₦479.99 cannot cover ₦480.
+	exec(`INSERT INTO driver_operating_accounts(driver_id,balance_kobo)VALUES($1::uuid,47999)`, f.driver)
+	id, payload := booked()
+	if c, e := drivers.MatchAndReserve(ctx, id, "logistics", 15.5, 124.5, 15000, 20*time.Second, payload); e == nil {
+		t.Fatalf("offered without commission funds: %+v", c)
+	}
+	exec(`UPDATE driver_operating_accounts SET balance_kobo=48000 WHERE driver_id=$1::uuid`, f.driver)
+	id, payload = booked()
 	candidate, e := drivers.MatchAndReserve(ctx, id, "logistics", 15.5, 124.5, 15000, 20*time.Second, payload)
 	if e != nil || candidate.Driver.Id != f.driver {
 		t.Fatalf("actual dispatch %+v %v", candidate, e)
@@ -424,11 +437,6 @@ func TestDeliveryActualDispatchAndCancellationRelease(t *testing.T) {
 		t.Fatal(e)
 	}
 	trips := triprepo.NewPostgresRepository(f.p)
-	exec(`INSERT INTO driver_operating_accounts(driver_id,balance_kobo)VALUES($1::uuid,47999)`, f.driver)
-	if _, e = trips.UpdateWithDriver(ctx, id, &tripproto.TripDriver{Id: f.driver}); !errors.Is(e, commission.ErrInsufficientBalance) {
-		t.Fatalf("accepted without commission funds: %v", e)
-	}
-	exec(`UPDATE driver_operating_accounts SET balance_kobo=48000 WHERE driver_id=$1::uuid`, f.driver)
 	if _, e = trips.UpdateWithDriver(ctx, id, &tripproto.TripDriver{Id: f.driver}); e != nil {
 		t.Fatal(e)
 	}
@@ -1084,5 +1092,88 @@ func approveTestPartner(t *testing.T, p *pgxpool.Pool, driver string) {
 	}
 	if _, e := p.Exec(ctx, `UPDATE driver_profiles SET manual_verification_status='approved',admin_status='approved',updated_at=now(),admin_reviewed_at=now() WHERE driver_id=$1::uuid`, driver); e != nil {
 		t.Fatal(e)
+	}
+}
+
+// A partner may take a cash delivery's commission down to the market's
+// approved negative floor (here -₦500), and only receives offers whose
+// commission fits within it.
+func TestCommissionUsesNegativeFloor(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, e := f.p.Exec(ctx, q, args...); e != nil {
+			t.Fatal(e)
+		}
+	}
+	approver := uuid.NewString()
+	exec(`INSERT INTO admin_users(id,username,password_hash)VALUES($1::uuid,$1,'test')`, approver)
+	exec(`UPDATE operating_balance_policies SET effective_until=now() WHERE market_code=$1 AND effective_until IS NULL`, f.market)
+	exec(`INSERT INTO operating_balance_policies(id,market_code,version,minimum_kobo,warning_kobo,allow_negative,maximum_negative_kobo,status,effective_from,created_by,approved_by,approved_at)VALUES($1::uuid,$2,2,0,0,true,50000,'approved',now(),$3::uuid,$4::uuid,now())`, uuid.NewString(), f.market, f.admin, approver)
+	exec(`INSERT INTO service_commission_policies(id,service,market_code,enabled,commission_bps,cancellation_before_pickup_bps,return_fare_bps,reason,created_by)VALUES($1::uuid,'logistics.express',$2,true,2000,0,2500,'Synthetic 20 percent commission',$3::uuid)`, uuid.NewString(), f.market, f.admin)
+	exec(`INSERT INTO driver_live_locations(driver_id,location)VALUES($1::uuid,ST_SetSRID(ST_MakePoint(124.5,15.5),4326)::geography)`, f.driver)
+	exec(`INSERT INTO driver_socket_sessions(driver_id,session_id,expires_at)VALUES($1::uuid,$2::uuid,now()+INTERVAL '1 hour')`, f.driver, uuid.NewString())
+	exec(`UPDATE drivers SET available=true,status='available',online_requested=true,online_market_code=$2,location=ST_SetSRID(ST_MakePoint(124.5,15.5),4326)::geography WHERE id=$1::uuid`, f.driver, f.market)
+	// Already -₦100: still online-eligible, but ₦480 commission > ₦400 left.
+	exec(`INSERT INTO driver_operating_accounts(driver_id,balance_kobo)VALUES($1::uuid,-10000)`, f.driver)
+	eligible := func() bool {
+		t.Helper()
+		var ok bool
+		if e := f.p.QueryRow(ctx, `SELECT driver_balance_eligible($1::uuid,$2)`, f.driver, f.market).Scan(&ok); e != nil {
+			t.Fatal(e)
+		}
+		return ok
+	}
+	if !eligible() {
+		t.Fatal("partner above the floor is not eligible")
+	}
+	id := f.book(t)
+	var payload []byte
+	if e := f.p.QueryRow(ctx, `SELECT payload FROM trip_event_outbox WHERE trip_id=$1::uuid AND topic=$2 ORDER BY id LIMIT 1`, id, contracts.TripEventCreated).Scan(&payload); e != nil {
+		t.Fatal(e)
+	}
+	drivers := driverrepo.NewPostgresDriverRepository(f.p)
+	if c, e := drivers.MatchAndReserve(ctx, id, "logistics", 15.5, 124.5, 15000, 20*time.Second, payload); e == nil {
+		t.Fatalf("offered a job whose commission exceeds the floor: %+v", c)
+	}
+	// At ₦0 the ₦480 commission fits within the -₦500 floor.
+	exec(`UPDATE driver_operating_accounts SET balance_kobo=0 WHERE driver_id=$1::uuid`, f.driver)
+	id = f.book(t) // the unmatched booking closed with no drivers
+	if e := f.p.QueryRow(ctx, `SELECT payload FROM trip_event_outbox WHERE trip_id=$1::uuid AND topic=$2 ORDER BY id LIMIT 1`, id, contracts.TripEventCreated).Scan(&payload); e != nil {
+		t.Fatal(e)
+	}
+	if c, e := drivers.MatchAndReserve(ctx, id, "logistics", 15.5, 124.5, 15000, 20*time.Second, payload); e != nil || c.Driver.Id != f.driver {
+		t.Fatalf("no offer at ₦0: %+v %v", c, e)
+	}
+	trips := triprepo.NewPostgresRepository(f.p)
+	if _, e := trips.UpdateWithDriver(ctx, id, &tripproto.TripDriver{Id: f.driver}); e != nil {
+		t.Fatalf("accept at ₦0: %v", e)
+	}
+	var balance, held int64
+	if e := f.p.QueryRow(ctx, `SELECT balance_kobo,commission_reserved_kobo FROM driver_operating_accounts WHERE driver_id=$1::uuid`, f.driver).Scan(&balance, &held); e != nil || balance != 0 || held != 48000 {
+		t.Fatalf("hold balance=%d held=%d %v", balance, held, e)
+	}
+	// Settling takes the balance negative, within the floor.
+	tx, e := f.p.Begin(ctx)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer tx.Rollback(ctx)
+	if e = commission.Settle(ctx, tx, id, 48000); e != nil {
+		t.Fatalf("settle within floor: %v", e)
+	}
+	if e = tx.Commit(ctx); e != nil {
+		t.Fatal(e)
+	}
+	if e := f.p.QueryRow(ctx, `SELECT balance_kobo,commission_reserved_kobo FROM driver_operating_accounts WHERE driver_id=$1::uuid`, f.driver).Scan(&balance, &held); e != nil || balance != -48000 || held != 0 {
+		t.Fatalf("settled balance=%d held=%d %v", balance, held, e)
+	}
+	if !eligible() {
+		t.Fatal("-₦480 is above the -₦500 floor and should stay eligible")
+	}
+	exec(`UPDATE driver_operating_accounts SET balance_kobo=-50000 WHERE driver_id=$1::uuid`, f.driver)
+	if eligible() {
+		t.Fatal("partner at the floor still eligible")
 	}
 }

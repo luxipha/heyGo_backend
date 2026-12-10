@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -130,4 +131,53 @@ func (a *adminAPI) onboardingDriver(c *gin.Context) {
 	}
 	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, contracts.APIResponse{Data: gin.H{"driver": d, "requirements": progress.Requirements, "driverDetailsComplete": identityComplete, "vehicleDetailsComplete": vehicleComplete}})
+}
+
+// onboardingDocuments exposes review status and file sides, never storage keys or identity fields.
+func (a *adminAPI) onboardingDocuments(c *gin.Context) {
+	id, ok := reviewDriverID(c)
+	if !ok {
+		return
+	}
+	rows, err := a.vehicleDB(c).Query(c.Request.Context(), `SELECT DISTINCT ON(type) id::TEXT,type,status,COALESCE(rejection_reason,''),submitted_at,expires_at,metadata FROM driver_documents WHERE driver_id=$1::UUID ORDER BY type,submitted_at DESC,id DESC`, id)
+	if err != nil {
+		reviewFailure(c)
+		return
+	}
+	defer rows.Close()
+	items := []gin.H{}
+	for rows.Next() {
+		var doc, kind, status, reason string
+		var submitted time.Time
+		var expiry *time.Time
+		var metadata []byte
+		if err = rows.Scan(&doc, &kind, &status, &reason, &submitted, &expiry, &metadata); err != nil {
+			reviewFailure(c)
+			return
+		}
+		var data struct {
+			Files []struct {
+				Side string `json:"side"`
+			} `json:"files"`
+		}
+		if err = json.Unmarshal(metadata, &data); err != nil {
+			reviewFailure(c)
+			return
+		}
+		sides := []string{}
+		seen := map[string]bool{}
+		for _, f := range data.Files {
+			if (f.Side == "front" || f.Side == "back" || f.Side == "document") && !seen[f.Side] {
+				sides = append(sides, f.Side)
+				seen[f.Side] = true
+			}
+		}
+		items = append(items, gin.H{"id": doc, "type": kind, "status": status, "reason": reason, "submittedAt": submitted, "expiresAt": expiry, "sides": sides})
+	}
+	if rows.Err() != nil {
+		reviewFailure(c)
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, contracts.APIResponse{Data: items})
 }

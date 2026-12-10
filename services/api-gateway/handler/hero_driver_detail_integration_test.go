@@ -157,4 +157,72 @@ func TestHeroesDriverDetail(t *testing.T) {
 	if code, body, _ = get("/heroes/drivers", token); code != 200 || !strings.Contains(body, `"requirements"`) || strings.Contains(body, phone) {
 		t.Fatal(code, body)
 	}
+	// Names entered by the Hero remain preferred; otherwise use submitted identity
+	// names before the older optional display-name field.
+	for _, tc := range []struct{ label, lead, first, last, display, want string }{
+		{"identity without display name", "", "Ada", "Okafor", "", "Ada Okafor"},
+		{"trimmed identity", "", " Ada ", " Okafor ", "Old name", "Ada Okafor"},
+		{"hero lead retained", " Hero contact ", "Ada", "Okafor", "Old name", "Hero contact"},
+		{"blank lead ignored", "  ", "Ada", "", "", "Ada"},
+		{"display fallback", "", " ", "", " Display name ", "Display name"},
+		{"unknown fallback", "", "", "", " ", "Driver"},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			exec(`DELETE FROM heroes_driver_leads WHERE hero_id=$1::uuid AND phone=$2`, hero, phone)
+			if tc.lead != "" {
+				exec(`INSERT INTO heroes_driver_leads(id,hero_id,name,phone) VALUES(gen_random_uuid(),$1::uuid,$2,$3)`, hero, tc.lead, phone)
+			}
+			exec(`UPDATE driver_profiles SET display_name=$2 WHERE driver_id=$1::uuid`, driver, tc.display)
+			exec(`INSERT INTO driver_identity_profiles(driver_id,first_name,last_name) VALUES($1::uuid,$2,$3) ON CONFLICT(driver_id) DO UPDATE SET first_name=EXCLUDED.first_name,last_name=EXCLUDED.last_name`, driver, tc.first, tc.last)
+			status, raw, result := get("/heroes/drivers", token)
+			if status != 200 {
+				t.Fatal(status, raw)
+			}
+			for _, item := range result["items"].([]any) {
+				d := item.(map[string]any)
+				if d["id"] == referral {
+					if d["name"] != tc.want {
+						t.Fatalf("name=%v want %q", d["name"], tc.want)
+					}
+					return
+				}
+			}
+			t.Fatal("linked driver missing", raw)
+		})
+	}
+
+	t.Run("contact belongs to the referring Hero", func(t *testing.T) {
+		contactPhone := "+2348091234543"
+		exec(`UPDATE users SET phone_e164=$2 WHERE id=$1::uuid`, driver, contactPhone)
+		status, raw, contact := get("/heroes/drivers/"+referral+"/contact", token)
+		if status != 200 || contact["phone"] != contactPhone {
+			t.Fatal(status, raw)
+		}
+		for _, session := range []string{otherToken, ""} {
+			status, raw, _ = get("/heroes/drivers/"+referral+"/contact", session)
+			if status != 404 && status != 401 {
+				t.Fatalf("contact exposed: %d %s", status, raw)
+			}
+			if strings.Contains(raw, contactPhone) {
+				t.Fatal("contact leaked", raw)
+			}
+		}
+		lead := uuid.NewString()
+		exec(`INSERT INTO heroes_driver_leads(id,hero_id,name,phone) VALUES($1::uuid,$2::uuid,'Saved contact',$3)`, lead, hero, contactPhone)
+		status, raw, contact = get("/heroes/drivers/"+lead+"/contact", token)
+		if status != 200 || contact["phone"] != contactPhone {
+			t.Fatal(status, raw)
+		}
+		if status, raw, _ = get("/heroes/drivers/"+lead+"/contact", otherToken); status != 404 {
+			t.Fatal(status, raw)
+		}
+		if status, raw, _ = get("/heroes/drivers", token); status != 200 || strings.Contains(raw, contactPhone) {
+			t.Fatal("list must stay masked", status, raw)
+		}
+		exec(`UPDATE users SET phone_e164=NULL WHERE id=$1::uuid`, driver)
+		if status, raw, _ = get("/heroes/drivers/"+referral+"/contact", token); status != 404 {
+			t.Fatal("missing contact", status, raw)
+		}
+	})
+
 }

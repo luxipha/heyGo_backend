@@ -9,43 +9,44 @@ import (
 )
 
 const (
-	permissionOnboardingRead     = "onboarding.read"
-	permissionDriverRead         = "drivers.read"
-	permissionDriverContact      = "drivers.contact.read"
-	permissionDriverWrite        = "drivers.review"
-	permissionGeofenceRead       = "geofences.read"
-	permissionGeofenceWrite      = "geofences.manage"
-	permissionFinanceRead        = "finance.read"
-	permissionFinanceWrite       = "finance.manage"
-	permissionSupportRead        = "support.read"
-	permissionSupportContact     = "support.case.contact.read"
-	permissionSupportWrite       = "support.manage"
-	permissionSafetyRead         = "safety.read"
-	permissionSafetyWrite        = "safety.review"
-	permissionTripRead           = "trips.read"
-	permissionRiderRead          = "riders.read"
-	permissionRiderRestrict      = "riders.restrict"
-	permissionRiderFlags         = "riders.flags.write"
-	permissionSettings           = "settings.manage"
-	permissionStaff              = "staff.manage"
-	permissionAudit              = "audit.read"
-	permissionLive               = "live.read"
-	permissionSimulationManage   = "simulation.manage"
-	permissionLedgerRead         = "finance.ledger.read"
-	permissionPromotionRead      = "promotions.read"
-	permissionPromotionWrite     = "promotions.manage"
-	permissionCommunicationRead  = "communications.read"
-	permissionCommunicationWrite = "communications.manage"
+	permissionDriverDocumentsRead = "drivers.documents.read"
+	permissionOnboardingRead      = "onboarding.read"
+	permissionDriverRead          = "drivers.read"
+	permissionDriverContact       = "drivers.contact.read"
+	permissionDriverWrite         = "drivers.review"
+	permissionGeofenceRead        = "geofences.read"
+	permissionGeofenceWrite       = "geofences.manage"
+	permissionFinanceRead         = "finance.read"
+	permissionFinanceWrite        = "finance.manage"
+	permissionSupportRead         = "support.read"
+	permissionSupportContact      = "support.case.contact.read"
+	permissionSupportWrite        = "support.manage"
+	permissionSafetyRead          = "safety.read"
+	permissionSafetyWrite         = "safety.review"
+	permissionTripRead            = "trips.read"
+	permissionRiderRead           = "riders.read"
+	permissionRiderRestrict       = "riders.restrict"
+	permissionRiderFlags          = "riders.flags.write"
+	permissionSettings            = "settings.manage"
+	permissionStaff               = "staff.manage"
+	permissionAudit               = "audit.read"
+	permissionLive                = "live.read"
+	permissionSimulationManage    = "simulation.manage"
+	permissionLedgerRead          = "finance.ledger.read"
+	permissionPromotionRead       = "promotions.read"
+	permissionPromotionWrite      = "promotions.manage"
+	permissionCommunicationRead   = "communications.read"
+	permissionCommunicationWrite  = "communications.manage"
 )
 
 var rolePermissions = map[string][]string{
-	"onboarding":  {permissionOnboardingRead},
+	"onboarding":  {permissionOnboardingRead, permissionDriverDocumentsRead},
 	"operations":  {permissionGeofenceRead, permissionGeofenceWrite, permissionFinanceRead, permissionTripRead, permissionRiderRead, permissionLive},
 	"compliance":  {permissionDriverRead, permissionDriverContact, permissionDriverWrite, permissionTripRead, permissionRiderRead},
 	"support":     {permissionSupportRead, permissionSupportContact, permissionSupportWrite, permissionTripRead, permissionRiderRead, permissionRiderFlags},
 	"finance":     {permissionFinanceRead, permissionFinanceWrite, permissionLedgerRead, permissionTripRead, permissionRiderRead},
 	"safety":      {permissionSafetyRead, permissionSafetyWrite, permissionTripRead, permissionRiderRead, permissionRiderRestrict, permissionRiderFlags, permissionLive},
-	"super_admin": {permissionOnboardingRead, permissionSimulationManage, permissionPromotionRead, permissionPromotionWrite, permissionCommunicationRead, permissionCommunicationWrite, permissionDriverRead, permissionDriverContact, permissionDriverWrite, permissionLedgerRead, permissionGeofenceRead, permissionGeofenceWrite, permissionFinanceRead, permissionFinanceWrite, permissionSupportRead, permissionSupportContact, permissionSupportWrite, permissionSafetyRead, permissionSafetyWrite, permissionTripRead, permissionRiderRead, permissionRiderRestrict, permissionRiderFlags, permissionSettings, permissionStaff, permissionAudit, permissionLive},
+	"super_admin": {permissionDriverDocumentsRead, permissionOnboardingRead, permissionSimulationManage, permissionPromotionRead, permissionPromotionWrite, permissionCommunicationRead, permissionCommunicationWrite, permissionDriverRead, permissionDriverContact, permissionDriverWrite, permissionLedgerRead, permissionGeofenceRead, permissionGeofenceWrite, permissionFinanceRead, permissionFinanceWrite, permissionSupportRead, permissionSupportContact, permissionSupportWrite, permissionSafetyRead, permissionSafetyWrite, permissionTripRead, permissionRiderRead, permissionRiderRestrict, permissionRiderFlags, permissionSettings, permissionStaff, permissionAudit, permissionLive},
 }
 
 func roleValue(role *string) string {
@@ -80,6 +81,11 @@ func adminRoutePermission(method, path string) string {
 	}
 	read := method == http.MethodGet
 	switch {
+	case path == "/admin/onboarding/drivers/:driverID/documents" || path == "/admin/onboarding/drivers/:driverID/documents/:documentID/files/:side":
+		if read {
+			return permissionDriverDocumentsRead
+		}
+		return ""
 	case strings.HasPrefix(path, "/admin/deliveries/") && strings.HasSuffix(path, "/refunds"):
 		if read {
 			return permissionFinanceRead

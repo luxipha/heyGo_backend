@@ -119,5 +119,23 @@ func (c *TripConsumer) match(ctx context.Context, raw []byte) error {
 		}
 	}
 	logs.L().Infow("Reserved nearby driver", "tripID", payload.Trip.Id, "driverID", candidate.Driver.Id, "distanceMeters", candidate.Distance)
+	if candidate.ScheduledDirect {
+		return c.acceptScheduled(ctx, payload.Trip.Id, candidate)
+	}
+	return nil
+}
+
+// acceptScheduled assigns a scheduled ride to the driver who claimed it and
+// checked in, through the same accept command a tap sends. Trip-service treats
+// a repeat accept by the same driver as done, so a tap or a redelivery is safe.
+func (c *TripConsumer) acceptScheduled(ctx context.Context, tripID string, candidate *repo.Candidate) error {
+	data, err := json.Marshal(messaging.DriverTripResponseData{Driver: candidate.Driver, TripID: tripID})
+	if err != nil {
+		return err
+	}
+	if err := c.bus.Producer.SendMessageAndWait(ctx, contracts.DriverCmdTripAccept, &contracts.EventMessage{EntityID: candidate.Driver.Id, Data: data}, 5*time.Second); err != nil {
+		return fmt.Errorf("assign scheduled ride: %w", err)
+	}
+	logs.L().Infow("Assigned scheduled ride to its driver", "tripID", tripID, "driverID", candidate.Driver.Id)
 	return nil
 }

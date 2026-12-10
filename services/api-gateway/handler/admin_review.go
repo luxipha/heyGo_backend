@@ -18,6 +18,8 @@ import (
 )
 
 func registerAdminReviewRoutes(group *gin.RouterGroup, a *adminAPI) {
+	group.GET("/onboarding/drivers/:driverID/documents", withVehicleScope(a.pool, a.onboardingDocuments))
+	group.GET("/onboarding/drivers/:driverID/documents/:documentID/files/:side", withVehicleScope(a.pool, a.documentFile))
 	group.GET("/onboarding/drivers", a.listOnboardingDrivers)
 	group.GET("/onboarding/summary", a.onboardingSummary)
 	group.GET("/onboarding/drivers/:driverID", a.onboardingDriver)
@@ -484,6 +486,12 @@ func (a *adminAPI) documentFile(ctx *gin.Context) {
 				reviewFailure(ctx)
 				return
 			}
+			_, err = a.vehicleDB(ctx).Exec(ctx.Request.Context(), `INSERT INTO admin_audit(id,admin_id,action,target_driver_id,target_type,target_id,details,before_state,after_state) VALUES($1,$2::UUID,'document.view_link_issued',$3::UUID,'document',$4,$5::JSONB,'{}'::JSONB,'{}'::JSONB)`, uuid.New(), currentAdmin(ctx).ID, driver, doc, fmt.Sprintf(`{"side":%q}`, side))
+			if err != nil {
+				reviewFailure(ctx)
+				return
+			}
+			ctx.Header("Cache-Control", "no-store")
 			ctx.JSON(http.StatusOK, contracts.APIResponse{Data: gin.H{"url": url, "expiresInSeconds": 300}})
 			return
 		}

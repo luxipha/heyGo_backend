@@ -14,7 +14,7 @@ func TestOnboardingRoleIsReadOnlyAndIsolated(t *testing.T) {
 		t.Fatal("onboarding role cannot be invited")
 	}
 	permissions := permissionsForRole("onboarding")
-	if len(permissions) != 1 || permissions[0] != permissionOnboardingRead {
+	if len(permissions) != 2 || permissions[0] != permissionDriverDocumentsRead || permissions[1] != permissionOnboardingRead {
 		t.Fatalf("excessive grants: %v", permissions)
 	}
 	cases := []struct {
@@ -24,6 +24,14 @@ func TestOnboardingRoleIsReadOnlyAndIsolated(t *testing.T) {
 		{"GET", "/admin/onboarding/drivers", 204},
 		{"GET", "/admin/onboarding/summary", 204},
 		{"GET", "/admin/onboarding/drivers/:driverID", 204},
+		{"GET", "/admin/onboarding/drivers/:driverID/documents", 204},
+		{"GET", "/admin/onboarding/drivers/:driverID/documents/:documentID/files/:side", 204},
+		{"POST", "/admin/onboarding/drivers/:driverID/documents", 403},
+		{"POST", "/admin/drivers/:driverID/documents/uploads", 403},
+		{"POST", "/admin/drivers/:driverID/documents", 403},
+		{"POST", "/admin/drivers/:driverID/documents/:documentID/review", 403},
+		{"POST", "/admin/drivers/:driverID/documents/:documentID/reupload", 403},
+		{"DELETE", "/admin/drivers/:driverID/documents/:documentID", 403},
 		{"POST", "/admin/onboarding/drivers", 403},
 		{"GET", "/admin/drivers", 403},
 		{"GET", "/admin/drivers/:driverID/documents/:documentID/files/:side", 403},

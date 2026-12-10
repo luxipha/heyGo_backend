@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/luxipha/heyGo_backend/shared/rideridentity"
 	"log/slog"
+	"math"
 	"os"
 	"sort"
 	"strings"
@@ -51,6 +52,22 @@ func readSchedulePolicy(ctx context.Context, q scheduleDB) (schedulePolicy, erro
 func scheduledBookingEditsEnabled() bool {
 	return os.Getenv("HEYGO_SCHEDULE_EDITS_ENABLED") == "true"
 }
+
+// scheduledPickupReachable reports whether a fresh road route lets the driver
+// reach the pickup at least 5 minutes before pickup time. A zero-length route
+// means the driver is already at the pickup, which is reachable; a missing,
+// failed or negative/non-finite estimate is not.
+func scheduledPickupReachable(route *geo.RouteResponse, err error, now, pickupAt time.Time) bool {
+	if err != nil || route == nil || len(route.Routes) == 0 {
+		return false
+	}
+	d := route.Routes[0].Duration
+	if math.IsNaN(d) || math.IsInf(d, 0) || d < 0 {
+		return false
+	}
+	return !now.Add(time.Duration(d*float64(time.Second)) + 5*time.Minute).After(pickupAt)
+}
+
 func scheduleFail(c *gin.Context, e error) {
 	if errors.Is(e, pgx.ErrNoRows) {
 		driverError(c, 404, "schedule_not_found", "Scheduled ride was not found")
@@ -469,7 +486,7 @@ func (a *scheduledAPI) ready(c *gin.Context) {
 	routeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	route, e := a.router.Route(routeCtx, origin, pickup)
-	if e != nil || route == nil || len(route.Routes) == 0 || route.Routes[0].Duration <= 0 || time.Now().Add(time.Duration(route.Routes[0].Duration)*time.Second+5*time.Minute).After(at) {
+	if !scheduledPickupReachable(route, e, time.Now(), at) {
 		driverError(c, 409, "cannot_reach_pickup", "A fresh road-route estimate must allow arrival before pickup. Go online nearby and try again.")
 		return
 	}

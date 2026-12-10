@@ -35,7 +35,17 @@ type Candidate struct {
 	Distance  float64
 	Attempt   int
 	ExpiresAt time.Time
+	// ScheduledDirect marks a scheduled ride's dispatch to the driver who
+	// claimed and checked in. They already committed, so the offer is accepted
+	// for them instead of waiting on a 20-second tap.
+	ScheduledDirect bool
 }
+
+// scheduledDirectSQL finds a dispatched scheduled ride offered to the driver
+// who claimed it and checked in.
+const scheduledDirectSQL = `SELECT EXISTS(SELECT 1 FROM trips t JOIN scheduled_rides s ON s.trip_id=t.id
+	WHERE t.id=$1::uuid AND t.preferred_driver_id=$2::uuid AND s.driver_id=$2::uuid AND s.ready_at IS NOT NULL)`
+
 type RetryTrip struct {
 	TripID           string
 	Payload          []byte
@@ -54,14 +64,18 @@ type DriverRepo interface {
 
 func (r *postgresDriverRepo) ActiveOffer(ctx context.Context, tripID string) (*Candidate, error) {
 	candidate := &Candidate{Driver: &pb.Driver{}}
-	err := r.pool.QueryRow(ctx, `SELECT driver_id::TEXT,attempt,expires_at FROM driver_assignments
-		WHERE trip_id=$1::UUID AND status='offered' ORDER BY attempt DESC LIMIT 1`, tripID).
-		Scan(&candidate.Driver.Id, &candidate.Attempt, &candidate.ExpiresAt)
+	err := r.pool.QueryRow(ctx, `SELECT a.driver_id::TEXT,a.attempt,a.expires_at,d.name,d.profile_pic,d.car_plate,d.package_slug FROM driver_assignments a
+		JOIN drivers d ON d.id=a.driver_id
+		WHERE a.trip_id=$1::UUID AND a.status='offered' ORDER BY a.attempt DESC LIMIT 1`, tripID).
+		Scan(&candidate.Driver.Id, &candidate.Attempt, &candidate.ExpiresAt, &candidate.Driver.Name, &candidate.Driver.ProfilePic, &candidate.Driver.CarPlate, &candidate.Driver.PackageSlug)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNoActiveOffer
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read active driver offer: %w", err)
+	}
+	if err := r.pool.QueryRow(ctx, scheduledDirectSQL, tripID, candidate.Driver.Id).Scan(&candidate.ScheduledDirect); err != nil {
+		return nil, fmt.Errorf("read scheduled direct offer: %w", err)
 	}
 	return candidate, nil
 }
@@ -294,6 +308,16 @@ func (r *postgresDriverRepo) MatchAndReserve(ctx context.Context, tripID, packag
 	}
 	if err := enqueueDriverOffer(ctx, tx, tripID, c.Driver.Id, offer); err != nil {
 		return nil, fmt.Errorf("enqueue driver offer: %w", err)
+	}
+	if err := tx.QueryRow(ctx, scheduledDirectSQL, tripID, c.Driver.Id).Scan(&c.ScheduledDirect); err != nil {
+		return nil, fmt.Errorf("read scheduled direct offer: %w", err)
+	}
+	if c.ScheduledDirect {
+		// Same record the gateway makes on a tap, so the accept stays valid
+		// even if the queue delivers it after the offer window.
+		if _, err := tx.Exec(ctx, driverstate.RecordAcceptSQL, tripID, c.Driver.Id); err != nil {
+			return nil, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err

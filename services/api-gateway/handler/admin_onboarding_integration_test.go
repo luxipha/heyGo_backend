@@ -36,6 +36,7 @@ func TestOnboardingReadJourney(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM admin_audit WHERE admin_id=$1::UUID`, staff)
 		_, _ = pool.Exec(context.Background(), `DELETE FROM admin_users WHERE id=$1::UUID`, staff)
 		for _, id := range ids {
 			_, _ = pool.Exec(context.Background(), `DELETE FROM users WHERE id=$1::UUID`, id)
@@ -59,8 +60,10 @@ func TestOnboardingReadJourney(t *testing.T) {
 	}
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	a := &adminAPI{pool: pool}
+	a := &adminAPI{pool: pool, files: newPrivacyMemoryStore()}
 	g := r.Group("/admin", func(c *gin.Context) { c.Set("admin", adminIdentity{ID: staff, Role: "onboarding"}); c.Next() }, a.authorize)
+	g.GET("/onboarding/drivers/:driverID/documents", withVehicleScope(pool, a.onboardingDocuments))
+	g.GET("/onboarding/drivers/:driverID/documents/:documentID/files/:side", withVehicleScope(pool, a.documentFile))
 	g.GET("/onboarding/drivers", a.listOnboardingDrivers)
 	g.GET("/onboarding/summary", a.onboardingSummary)
 	g.GET("/onboarding/drivers/:driverID", a.onboardingDriver)
@@ -76,6 +79,32 @@ func TestOnboardingReadJourney(t *testing.T) {
 			t.Fatal(err)
 		}
 		return value
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO driver_profiles(driver_id) VALUES($1::UUID)`, ids[0]); err != nil {
+		t.Fatal(err)
+	}
+	docID := uuid.NewString()
+	if _, err := pool.Exec(ctx, `INSERT INTO driver_documents(id,driver_id,type,status,storage_key,rejection_reason,metadata) VALUES($1::UUID,$2::UUID,'id_document','rejected','private-storage-key','Photo is blurred','{"files":[{"side":"front","storageKey":"private-storage-key"}],"nin":"private-identity"}')`, docID, ids[0]); err != nil {
+		t.Fatal(err)
+	}
+	docs := get("/admin/onboarding/drivers/" + ids[0] + "/documents")["data"].([]any)
+	raw, _ := json.Marshal(docs)
+	if len(docs) != 1 || strings.Contains(string(raw), "private-") || docs[0].(map[string]any)["reason"] != "Photo is blurred" {
+		t.Fatalf("unsafe or incomplete document summary: %s", raw)
+	}
+	filePath := "/admin/onboarding/drivers/" + ids[0] + "/documents/" + docID + "/files/front"
+	file := get(filePath)["data"].(map[string]any)
+	if file["url"] == "" || file["expiresInSeconds"] != float64(300) {
+		t.Fatalf("preview response: %v", file)
+	}
+	var audits int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM admin_audit WHERE admin_id=$1::UUID AND target_id=$2 AND action='document.view_link_issued'`, staff, docID).Scan(&audits); err != nil || audits != 1 {
+		t.Fatalf("preview not audited: %d %v", audits, err)
+	}
+	wFile := httptest.NewRecorder()
+	r.ServeHTTP(wFile, httptest.NewRequest("GET", "/admin/onboarding/drivers/"+ids[1]+"/documents/"+docID+"/files/front", nil))
+	if wFile.Code != 404 {
+		t.Fatalf("document from another driver returned %d", wFile.Code)
 	}
 	detail := get("/admin/onboarding/drivers/" + ids[0])["data"].(map[string]any)
 	driver := detail["driver"].(map[string]any)

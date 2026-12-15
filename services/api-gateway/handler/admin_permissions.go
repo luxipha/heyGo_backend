@@ -185,6 +185,10 @@ func adminRoutePermission(method, path string) string {
 		if read {
 			return permissionTripRead
 		}
+	case strings.HasPrefix(path, "/admin/riders/") && strings.HasSuffix(path, "/notes"):
+		return permissionRiderRead
+	case strings.HasPrefix(path, "/admin/riders/") && strings.HasSuffix(path, "/contact"):
+		return permissionSupportContact
 	case path == "/admin/riders" || strings.HasPrefix(path, "/admin/riders/"):
 		if strings.Contains(path, "/restrictions") {
 			if read {

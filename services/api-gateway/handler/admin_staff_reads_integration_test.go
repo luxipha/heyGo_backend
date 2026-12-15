@@ -107,9 +107,15 @@ func TestStaffReadPermissionsAndMinimalRiderResponse(t *testing.T) {
 	if search.Code != http.StatusOK || !strings.Contains(search.Body.String(), riderID) {
 		t.Fatalf("linked Rider search status=%d body=%s", search.Code, search.Body.String())
 	}
-	badSearch := call("/admin/riders?q=phone-number")
+	// Search now accepts saved names as well as IDs, but must not search
+	// private phone fields or return the owner of a phone-number query.
+	contactSearch := call("/admin/riders?q=" + strings.TrimPrefix(phone, "+"))
+	if contactSearch.Code != http.StatusOK || strings.Contains(contactSearch.Body.String(), riderID) || strings.Contains(contactSearch.Body.String(), phone) {
+		t.Fatalf("contact lookup exposed Rider data: status=%d body=%s", contactSearch.Code, contactSearch.Body.String())
+	}
+	badSearch := call("/admin/riders?q=x")
 	if badSearch.Code != http.StatusBadRequest {
-		t.Fatalf("contact search should be rejected: %d", badSearch.Code)
+		t.Fatalf("short search should be rejected: %d", badSearch.Code)
 	}
 	tripList := call("/admin/trips?riderId=" + riderID + "&status=pending")
 	if tripList.Code != http.StatusOK || !strings.Contains(tripList.Body.String(), tripID) || strings.Contains(tripList.Body.String(), "private") {

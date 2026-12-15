@@ -251,7 +251,7 @@ func (a *supportAPI) adminCaseEscalations(ctx *gin.Context) {
 	if !ok {
 		return
 	}
-	rows, err := a.pool.Query(ctx.Request.Context(), `SELECT id::TEXT,actor_admin_id::TEXT,reason,created_at FROM support_case_escalations WHERE case_id=$1::UUID ORDER BY created_at DESC,id DESC LIMIT 100`, caseID)
+	rows, err := a.pool.Query(ctx.Request.Context(), `SELECT id::TEXT,actor_admin_id::TEXT,reason,created_at FROM support_case_escalations WHERE case_id=$1::UUID ORDER BY created_at DESC,id DESC`, caseID)
 	if err != nil {
 		driverError(ctx, http.StatusServiceUnavailable, "support_unavailable", "Escalations are unavailable")
 		return

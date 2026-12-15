@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -30,17 +31,25 @@ type staffTrip struct {
 
 type staffRider struct {
 	ID             string    `json:"id"`
+	DisplayName    *string   `json:"displayName"`
 	Active         bool      `json:"active"`
 	TripRestricted bool      `json:"tripRestricted"`
 	CreatedAt      time.Time `json:"createdAt"`
 	UpdatedAt      time.Time `json:"updatedAt"`
+	AverageRating  *float64  `json:"averageRating"`
+	RatingCount    *int64    `json:"ratingCount,omitempty"`
 	Links          gin.H     `json:"links,omitempty"`
 }
 
 func registerAdminTripRiderRoutes(group *gin.RouterGroup, a *adminAPI) {
 	group.GET("/trips", a.listStaffTrips)
+	group.GET("/trips/:tripID/receipt", a.staffTripReceipt)
 	group.GET("/trips/:tripID", a.staffTripDetail)
 	group.GET("/riders", a.listStaffRiders)
+	group.GET("/riders/summary", a.staffRiderSummary)
+	group.GET("/riders/:riderID/notes", a.staffRiderNotes)
+	group.POST("/riders/:riderID/notes", a.requireCSRF, a.createStaffRiderNote)
+	group.GET("/riders/:riderID/contact", a.staffRiderContact)
 	group.GET("/riders/:riderID", a.staffRiderDetail)
 }
 
@@ -160,22 +169,27 @@ func (a *adminAPI) staffTripDetail(ctx *gin.Context) {
 }
 
 func (a *adminAPI) listStaffRiders(ctx *gin.Context) {
-	// Search uses exact internal IDs. Contact-based lookup needs a separate
+	ctx.Header("Cache-Control", "no-store")
+	// Search uses saved names or exact internal IDs. Contact lookup needs a separate
 	// permission and explicit product decision.
 	var searchID any
 	if raw := strings.TrimSpace(ctx.Query("q")); raw != "" {
-		parsed, err := uuid.Parse(raw)
-		if err != nil {
-			driverError(ctx, http.StatusBadRequest, "invalid_search", "Search requires a Rider, Trip, or Support case ID")
+		if len(raw) < 2 || len(raw) > 160 {
+			driverError(ctx, 400, "invalid_search", "Enter at least two characters or a complete ID")
 			return
 		}
-		searchID = parsed
+		searchID = raw
+	}
+
+	filters, ok := parseStaffRiderFilters(ctx)
+	if !ok {
+		return
 	}
 	limit, at, id, ok := staffPage(ctx)
 	if !ok {
 		return
 	}
-	rows, err := a.pool.Query(ctx.Request.Context(), `SELECT id::TEXT,active,rider_trip_restricted,created_at,updated_at FROM users u WHERE roles @> ARRAY['rider']::TEXT[] AND ($1::TIMESTAMPTZ IS NULL OR (created_at,id)<($1,$2::UUID)) AND ($4::UUID IS NULL OR u.id=$4 OR EXISTS(SELECT 1 FROM trips t WHERE t.id=$4 AND t.rider_id=u.id) OR EXISTS(SELECT 1 FROM support_cases c WHERE c.id=$4 AND c.opened_by=u.id AND c.audience='rider')) ORDER BY created_at DESC,id DESC LIMIT $3`, at, id, limit+1, searchID)
+	rows, err := a.pool.Query(ctx.Request.Context(), `SELECT u.id::TEXT,u.active,u.rider_trip_restricted,u.created_at,u.updated_at,NULLIF(BTRIM(p.display_name),'') FROM users u LEFT JOIN rider_profiles p ON p.rider_id=u.id WHERE `+staffRiderWhere+` AND ($1::TIMESTAMPTZ IS NULL OR (u.created_at,u.id)<($1,$2::UUID)) ORDER BY u.created_at DESC,u.id DESC LIMIT $3`, at, id, limit+1, searchID, filters.status, filters.since, filters.market, filters.minimum, filters.maximum, filters.support)
 	if err != nil {
 		driverError(ctx, http.StatusServiceUnavailable, "riders_unavailable", "Riders are unavailable")
 		return
@@ -184,7 +198,7 @@ func (a *adminAPI) listStaffRiders(ctx *gin.Context) {
 	items := make([]staffRider, 0, limit+1)
 	for rows.Next() {
 		var item staffRider
-		if rows.Scan(&item.ID, &item.Active, &item.TripRestricted, &item.CreatedAt, &item.UpdatedAt) != nil {
+		if rows.Scan(&item.ID, &item.Active, &item.TripRestricted, &item.CreatedAt, &item.UpdatedAt, &item.DisplayName) != nil {
 			driverError(ctx, http.StatusServiceUnavailable, "riders_unavailable", "Riders are unavailable")
 			return
 		}
@@ -204,13 +218,14 @@ func (a *adminAPI) listStaffRiders(ctx *gin.Context) {
 }
 
 func (a *adminAPI) staffRiderDetail(ctx *gin.Context) {
+	ctx.Header("Cache-Control", "no-store")
 	id, err := uuid.Parse(ctx.Param("riderID"))
 	if err != nil {
 		driverError(ctx, http.StatusBadRequest, "invalid_rider_id", "Valid rider ID is required")
 		return
 	}
 	var item staffRider
-	err = a.pool.QueryRow(ctx.Request.Context(), `SELECT id::TEXT,active,rider_trip_restricted,created_at,updated_at FROM users WHERE id=$1 AND roles @> ARRAY['rider']::TEXT[]`, id).Scan(&item.ID, &item.Active, &item.TripRestricted, &item.CreatedAt, &item.UpdatedAt)
+	err = a.pool.QueryRow(ctx.Request.Context(), `SELECT u.id::TEXT,u.active,u.rider_trip_restricted,u.created_at,u.updated_at,NULLIF(BTRIM(p.display_name),'') FROM users u LEFT JOIN rider_profiles p ON p.rider_id=u.id WHERE u.id=$1 AND u.roles @> ARRAY['rider']::TEXT[]`, id).Scan(&item.ID, &item.Active, &item.TripRestricted, &item.CreatedAt, &item.UpdatedAt, &item.DisplayName)
 	if errors.Is(err, pgx.ErrNoRows) {
 		driverError(ctx, http.StatusNotFound, "rider_not_found", "Rider was not found")
 		return
@@ -219,6 +234,14 @@ func (a *adminAPI) staffRiderDetail(ctx *gin.Context) {
 		driverError(ctx, http.StatusServiceUnavailable, "riders_unavailable", "Rider is unavailable")
 		return
 	}
+	if adminHasPermission(ctx, permissionTripRead) {
+		average, count, ratingErr := a.staffRiderRating(ctx.Request.Context(), id)
+		if ratingErr != nil {
+			driverError(ctx, http.StatusServiceUnavailable, "riders_unavailable", "Rider rating is unavailable")
+			return
+		}
+		item.AverageRating, item.RatingCount = average, &count
+	}
 	detail, err := a.staffRiderLinks(ctx, id)
 	if err != nil {
 		driverError(ctx, http.StatusServiceUnavailable, "riders_unavailable", "Rider links are unavailable")
@@ -226,4 +249,12 @@ func (a *adminAPI) staffRiderDetail(ctx *gin.Context) {
 	}
 	item.Links = detail
 	ctx.JSON(http.StatusOK, contracts.APIResponse{Data: item})
+}
+
+// Matches the Driver trip rating population: this Rider rated by the assigned Partner.
+func (a *adminAPI) staffRiderRating(ctx context.Context, id uuid.UUID) (*float64, int64, error) {
+	var average *float64
+	var count int64
+	err := a.pool.QueryRow(ctx, `SELECT ROUND(AVG(r.rating)::NUMERIC,1)::DOUBLE PRECISION,COUNT(*)::BIGINT FROM trip_ratings r JOIN trips t ON t.id=r.trip_id WHERE t.rider_id=$1 AND r.subject_id=$1 AND r.actor_id=t.assigned_driver_id`, id).Scan(&average, &count)
+	return average, count, err
 }

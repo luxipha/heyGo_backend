@@ -72,7 +72,7 @@ jobs:
           [[ "$CANDIDATE_RUN" =~ ^[0-9]+$ ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CANDIDATE_RUN" |
             jq -e --arg sha "$GITHUB_SHA" '.conclusion == "success" and .head_sha == $sha and .path == ".github/workflows/configure-venue-partner.yaml"'
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         if: inputs.stage == 'promote'
         with:
           name: venue-candidate

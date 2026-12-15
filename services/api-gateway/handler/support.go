@@ -501,7 +501,16 @@ func (a *supportAPI) userCases(ctx *gin.Context) {
 	a.listCases(ctx, owner, false)
 }
 
-func (a *supportAPI) adminCases(ctx *gin.Context) { a.listCases(ctx, "", true) }
+func (a *supportAPI) adminCases(ctx *gin.Context) {
+	owner := ctx.Query("ownerId")
+	if owner != "" {
+		if _, err := uuid.Parse(owner); err != nil {
+			driverError(ctx, 400, "invalid_owner_id", "Valid Rider ID is required")
+			return
+		}
+	}
+	a.listCases(ctx, owner, true)
+}
 
 func (a *supportAPI) listCases(ctx *gin.Context, owner string, staff bool) {
 	limit, err := parseSupportLimit(ctx.Query("limit"))
@@ -526,9 +535,9 @@ func (a *supportAPI) listCases(ctx *gin.Context, owner string, staff bool) {
 		COALESCE((SELECT COUNT(*) FROM support_case_messages m LEFT JOIN support_case_reads r ON r.case_id=c.id AND r.reader_kind=$2 AND r.reader_id=$3::UUID
 			WHERE m.case_id=c.id AND m.sender_kind<>$2 AND m.created_at>COALESCE(r.read_at,'epoch'::TIMESTAMPTZ)),0)::INT
 		FROM support_cases c JOIN support_topics t ON t.code=c.topic_code JOIN users u ON u.id=c.opened_by
-		WHERE ($1::UUID IS NULL OR c.opened_by=$1::UUID) AND ($4='all' OR ($4='attention' AND c.status NOT IN ('resolved','closed')) OR c.status=$4)
+		WHERE ($1::UUID IS NULL OR c.opened_by=$1::UUID OR ($8 AND c.audience='driver' AND EXISTS(SELECT 1 FROM trips rt WHERE rt.id=c.trip_id AND rt.rider_id=$1::UUID))) AND ($4='all' OR ($4='attention' AND c.status NOT IN ('resolved','closed')) OR c.status=$4)
 		AND ($5::TIMESTAMPTZ IS NULL OR (c.last_message_at,c.id)<($5,$6::UUID))
-		ORDER BY c.last_message_at DESC,c.id DESC LIMIT $7`, nullableSupportOwner(owner), supportReaderKind(staff), supportReaderID(ctx, staff, owner), status, supportCursorTime(cursor), supportCursorID(cursor), limit+1)
+		ORDER BY c.last_message_at DESC,c.id DESC LIMIT $7`, nullableSupportOwner(owner), supportReaderKind(staff), supportReaderID(ctx, staff, owner), status, supportCursorTime(cursor), supportCursorID(cursor), limit+1, staff)
 	if err != nil {
 		driverError(ctx, http.StatusServiceUnavailable, "support_unavailable", "Support cases are unavailable")
 		return

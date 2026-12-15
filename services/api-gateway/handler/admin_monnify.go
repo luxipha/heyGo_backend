@@ -44,11 +44,21 @@ func (a *adminAPI) verifyMonnifyCollection(c *gin.Context) {
 }
 
 func (a *adminAPI) monnifyCollections(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	var riderID any
+	if raw := c.Query("riderId"); raw != "" {
+		parsed, err := uuid.Parse(raw)
+		if err != nil {
+			driverError(c, 400, "invalid_rider_id", "A valid Rider ID is required.")
+			return
+		}
+		riderID = parsed
+	}
 	limit, at, id, ok := staffPage(c)
 	if !ok {
 		return
 	}
-	rows, e := a.pool.Query(c.Request.Context(), `SELECT trip_id::text,p.created_at,jsonb_build_object('tripId',trip_id,'riderId',rider_id,'driverId',driver_id,'amountKobo',amount_kobo,'currency','NGN','status',p.status,'paymentReference',payment_reference,'transactionReference',transaction_reference,'environment',s.environment,'createdAt',p.created_at,'verifiedAt',verified_at) FROM rider_trip_payments p JOIN admin_monnify_settings s ON s.version=p.monnify_config_version WHERE ($1::timestamptz IS NULL OR (p.created_at,p.trip_id)<($1,$2::uuid)) ORDER BY p.created_at DESC,p.trip_id DESC LIMIT $3`, at, id, limit+1)
+	rows, e := a.pool.Query(c.Request.Context(), `SELECT trip_id::text,p.created_at,jsonb_build_object('tripId',trip_id,'riderId',rider_id,'driverId',driver_id,'amountKobo',amount_kobo,'currency','NGN','status',p.status,'paymentReference',payment_reference,'transactionReference',transaction_reference,'environment',s.environment,'createdAt',p.created_at,'verifiedAt',verified_at) FROM rider_trip_payments p JOIN admin_monnify_settings s ON s.version=p.monnify_config_version WHERE ($1::timestamptz IS NULL OR (p.created_at,p.trip_id)<($1,$2::uuid)) AND ($4::uuid IS NULL OR p.rider_id=$4) ORDER BY p.created_at DESC,p.trip_id DESC LIMIT $3`, at, id, limit+1, riderID)
 	if e != nil {
 		heroFailure(c)
 		return

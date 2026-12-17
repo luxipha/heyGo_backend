@@ -383,6 +383,11 @@ func (a *riderAmendmentAPI) confirm(c *gin.Context) {
 		accountError(c)
 		return
 	}
+	destinationMarket, err := amendmentGeofence(ctx, tx, "market", destination.Location, true)
+	if err != nil {
+		driverError(c, 409, "destination_unavailable", "Destination market is ambiguous or inactive")
+		return
+	}
 	region, err := amendmentGeofence(ctx, tx, "region", destination.Location, true)
 	if err != nil {
 		driverError(c, 409, "destination_unavailable", "Destination region is ambiguous or inactive")
@@ -422,9 +427,7 @@ func (a *riderAmendmentAPI) confirm(c *gin.Context) {
 	}
 	_, err = tx.Exec(ctx, `UPDATE trips SET ride_fare_id=$2::uuid,stops=$3,version=version+1,route_revision=route_revision+1,updated_at=NOW() WHERE id=$1::uuid`, trip, replacement, stops)
 	if err == nil {
-		regionRaw, _ := json.Marshal(region)
-		airportRaw, _ := json.Marshal(airport)
-		_, err = tx.Exec(ctx, `UPDATE trips SET destination_region_code=$2,regulatory_tags=ARRAY[CASE WHEN origin_region_code=$2 THEN 'LOCAL' ELSE 'INTERSTATE' END] || CASE WHEN 'AIRPORT_PICKUP'=ANY(regulatory_tags) THEN ARRAY['AIRPORT_PICKUP'] ELSE ARRAY[]::text[] END || CASE WHEN $4::jsonb<>'null'::jsonb THEN ARRAY['AIRPORT_DROPOFF'] ELSE ARRAY[]::text[] END,classification_geofences=jsonb_set(jsonb_set(COALESCE(classification_geofences,'{}'::jsonb),'{destinationRegion}',$3::jsonb),'{destinationAirport}',$4::jsonb),classified_at=NOW() WHERE id=$1::uuid`, trip, region["code"], regionRaw, airportRaw)
+		err = persistAmendmentClassification(ctx, tx, trip, region, airport, destinationMarket)
 	}
 	if err == nil {
 		_, err = tx.Exec(ctx, `UPDATE trip_amendment_quotes SET applied_at=NOW(),applied_version=$2,replacement_fare_id=$3::uuid WHERE id=$1::uuid`, quote, version+1, replacement)
@@ -531,4 +534,13 @@ func (a *riderAmendmentAPI) completeStop(c *gin.Context) {
 		return
 	}
 	driverError(c, 404, "stop_not_found", "Stop was not found")
+}
+
+// Keep operational regions distinct from the markets that define trip scope.
+func persistAmendmentClassification(ctx context.Context, tx pgx.Tx, trip string, region, airport, destinationMarket map[string]any) error {
+	regionRaw, _ := json.Marshal(region)
+	airportRaw, _ := json.Marshal(airport)
+	marketRaw, _ := json.Marshal(destinationMarket)
+	_, err := tx.Exec(ctx, `UPDATE trips SET destination_region_code=$2,regulatory_tags=ARRAY[CASE WHEN market_code=$5 THEN 'LOCAL' ELSE 'INTERSTATE' END] || CASE WHEN 'AIRPORT_PICKUP'=ANY(regulatory_tags) THEN ARRAY['AIRPORT_PICKUP'] ELSE ARRAY[]::text[] END || CASE WHEN $4::jsonb<>'null'::jsonb THEN ARRAY['AIRPORT_DROPOFF'] ELSE ARRAY[]::text[] END,classification_geofences=jsonb_set(jsonb_set(jsonb_set(COALESCE(classification_geofences,'{}'::jsonb),'{destinationRegion}',$3::jsonb),'{destinationAirport}',$4::jsonb),'{destinationMarket}',$6::jsonb),classified_at=NOW() WHERE id=$1::uuid`, trip, region["code"], regionRaw, airportRaw, destinationMarket["code"], marketRaw)
+	return err
 }

@@ -97,7 +97,7 @@ func (a *adminAPI) partnerTimeline(ctx *gin.Context) {
 		SELECT 'audit:'||a.id::TEXT,a.action,COALESCE(a.target_id,a.target_driver_id::TEXT),a.admin_id::TEXT,'staff',a.created_at,
 			jsonb_build_object('before',COALESCE(a.before_state,'{}'::JSONB),'after',COALESCE(a.after_state,'{}'::JSONB))
 		FROM admin_audit a WHERE a.target_driver_id=$1::UUID
-		AND a.action IN ('driver.profile.updated_by_admin','driver.vehicle.updated_by_admin','driver.manual_identity.review','driver.approval')
+		AND a.action IN ('driver.profile.updated_by_admin','driver.vehicle.updated_by_admin','driver.manual_identity.review','driver.approval','driver.suspension.changed')
 	)
 	SELECT key,action,target_id,actor_id,actor_type,occurred_at,details FROM events
 	WHERE $2::TIMESTAMPTZ IS NULL OR (occurred_at,key)<($2,$3)

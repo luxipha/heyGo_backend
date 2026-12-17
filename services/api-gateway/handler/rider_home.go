@@ -114,7 +114,10 @@ func (a *riderHomeAPI) readTrip(ctx *gin.Context, id string, active bool) (*ride
  CASE WHEN f.pickup IS NULL THEN 'null'::jsonb ELSE jsonb_build_object('latitude',ST_Y(f.pickup::geometry),'longitude',ST_X(f.pickup::geometry)) END,
  CASE WHEN f.destination IS NULL THEN 'null'::jsonb ELSE jsonb_build_object('latitude',ST_Y(f.destination::geometry),'longitude',ST_X(f.destination::geometry)) END,
  CASE WHEN t.status IN ('accepted','arrived','started','completed') AND d.id IS NOT NULL
- THEN jsonb_build_object('id',d.id,'name',d.name,'profilePic',d.profile_pic,'carPlate',COALESCE(t.accepted_vehicle_snapshot->>'plate',d.car_plate),
+ THEN jsonb_build_object('id',d.id,'name',COALESCE(NULLIF(BTRIM(d.name),''),
+ (SELECT NULLIF(BTRIM(CONCAT_WS(' ',ip.first_name,ip.last_name)),'') FROM driver_identity_profiles ip JOIN driver_profiles p ON p.driver_id=ip.driver_id WHERE ip.driver_id=d.id AND p.manual_verification_status='approved'),
+ (SELECT NULLIF(BTRIM(p.display_name),'') FROM driver_profiles p WHERE p.driver_id=d.id),''),'profilePic',d.profile_pic,'carPlate',COALESCE(t.accepted_vehicle_snapshot->>'plate',d.car_plate),
+ 'verified',COALESCE((SELECT eligible_to_drive FROM driver_eligibility WHERE driver_id=d.id),FALSE),
  'joinedAt',d.created_at,'joinedAtBasis','driver_registration',
  'ratingAverage',(SELECT ROUND(AVG(r.rating),2) FROM trip_ratings r JOIN trips rated ON rated.id=r.trip_id WHERE r.subject_id=d.id AND r.actor_id=rated.rider_id AND rated.assigned_driver_id=d.id AND rated.status='completed'),
  'ratingCount',(SELECT COUNT(*) FROM trip_ratings r JOIN trips rated ON rated.id=r.trip_id WHERE r.subject_id=d.id AND r.actor_id=rated.rider_id AND rated.assigned_driver_id=d.id AND rated.status='completed'),

@@ -26,6 +26,7 @@ func registerRiderTripReadRoutes(g *gin.RouterGroup, pool *pgxpool.Pool) {
 	r.GET("/trips/:tripID/receipt", a.receipt)
 	r.GET("/trips/:tripID/rating", a.rating)
 	r.GET("/trips/:tripID/no-show", a.noShow)
+	r.GET("/trips/:tripID/cancellation", a.cancellationTerms)
 	r.GET("/trips/:tripID/sos/:requestID", a.sosReceipt)
 	r.GET("/trips/:tripID/support-cases", a.supportCases)
 }

@@ -358,6 +358,13 @@ func (r *postgresTripRepo) UpdateWithDriver(ctx context.Context, tripID string, 
 		return nil, fmt.Errorf("begin accept trip: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	var suspended bool
+	if err := tx.QueryRow(ctx, `SELECT suspended FROM driver_profiles WHERE driver_id=$1::uuid FOR UPDATE`, driver.Id).Scan(&suspended); err != nil {
+		return nil, err
+	}
+	if suspended {
+		return nil, ErrOfferNotActive
+	}
 	result, err := tx.Exec(ctx, `
 		UPDATE trips t SET assigned_driver_id=$2::UUID,status='accepted',updated_at=NOW(),version=version+1
 		FROM driver_assignments a, drivers d

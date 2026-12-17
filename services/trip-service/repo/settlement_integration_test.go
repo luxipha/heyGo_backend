@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	shareddb "github.com/luxipha/heyGo_backend/shared/db"
 	"github.com/google/uuid"
+	shareddb "github.com/luxipha/heyGo_backend/shared/db"
 )
 
 func TestCompleteCreatesPendingSettlementAndDurableEvents(t *testing.T) {
@@ -44,6 +44,10 @@ func TestCompleteCreatesPendingSettlementAndDurableEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// An account suspended after acceptance must still be able to finish safely.
+	if _, err := pool.Exec(ctx, `INSERT INTO driver_profiles(driver_id,suspended,suspension_reason) VALUES($1::uuid,TRUE,'Synthetic safety review')`, driverID); err != nil {
+		t.Fatal(err)
+	}
 	repository := NewPostgresRepository(pool)
 	trip, changed, err := repository.Arrive(ctx, tripID, driverID)
 	if err != nil || !changed || trip.Status != "arrived" {

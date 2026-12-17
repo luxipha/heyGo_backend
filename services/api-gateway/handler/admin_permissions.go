@@ -81,6 +81,11 @@ func adminRoutePermission(method, path string) string {
 	}
 	read := method == http.MethodGet
 	switch {
+	case path == "/admin/trip-workspace" || strings.HasPrefix(path, "/admin/trip-workspace/"):
+		if read {
+			return permissionTripRead
+		}
+		return permissionSupportWrite
 	case path == "/admin/onboarding/drivers/:driverID/documents" || path == "/admin/onboarding/drivers/:driverID/documents/:documentID/files/:side":
 		if read {
 			return permissionDriverDocumentsRead

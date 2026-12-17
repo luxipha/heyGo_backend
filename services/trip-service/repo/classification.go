@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	triptypes "github.com/luxipha/heyGo_backend/services/trip-service/types"
 	sharedtypes "github.com/luxipha/heyGo_backend/shared/types"
-	"github.com/jackc/pgx/v5"
 )
 
 var ErrTripClassificationUnavailable = errors.New("trip location does not match one unambiguous approved geofence")
@@ -70,6 +70,10 @@ func classifyTrip(ctx context.Context, tx pgx.Tx, fare *triptypes.RideFareModel,
 	if err != nil {
 		return tripClassification{}, err
 	}
+	destinationMarket, err := matchingGeofence(ctx, tx, "market", fare.Destination, at, true)
+	if err != nil {
+		return tripClassification{}, err
+	}
 	origin, err := matchingGeofence(ctx, tx, "region", fare.Pickup, at, true)
 	if err != nil {
 		return tripClassification{}, err
@@ -87,7 +91,7 @@ func classifyTrip(ctx context.Context, tx pgx.Tx, fare *triptypes.RideFareModel,
 		return tripClassification{}, err
 	}
 	tags := make([]string, 0, 3)
-	if origin.Code != destination.Code {
+	if market.Code != destinationMarket.Code {
 		tags = append(tags, "INTERSTATE")
 	} else {
 		tags = append(tags, "LOCAL")
@@ -100,11 +104,12 @@ func classifyTrip(ctx context.Context, tx pgx.Tx, fare *triptypes.RideFareModel,
 	}
 	snapshot, err := json.Marshal(struct {
 		Market             *geofenceMatch `json:"market"`
+		DestinationMarket  *geofenceMatch `json:"destinationMarket"`
 		OriginRegion       *geofenceMatch `json:"originRegion"`
 		DestinationRegion  *geofenceMatch `json:"destinationRegion"`
 		PickupAirport      *geofenceMatch `json:"pickupAirport"`
 		DestinationAirport *geofenceMatch `json:"destinationAirport"`
-	}{market, origin, destination, pickupAirport, destinationAirport})
+	}{market, destinationMarket, origin, destination, pickupAirport, destinationAirport})
 	if err != nil {
 		return tripClassification{}, err
 	}

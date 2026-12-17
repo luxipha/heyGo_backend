@@ -30,18 +30,26 @@ type staffTrip struct {
 }
 
 type staffRider struct {
-	ID             string    `json:"id"`
-	DisplayName    *string   `json:"displayName"`
-	Active         bool      `json:"active"`
-	TripRestricted bool      `json:"tripRestricted"`
-	CreatedAt      time.Time `json:"createdAt"`
-	UpdatedAt      time.Time `json:"updatedAt"`
-	AverageRating  *float64  `json:"averageRating"`
-	RatingCount    *int64    `json:"ratingCount,omitempty"`
-	Links          gin.H     `json:"links,omitempty"`
+	CompletedFareKobo *int64     `json:"completedFareKobo,omitempty"`
+	TripCount         *int64     `json:"tripCount,omitempty"`
+	CancelledTrips    *int64     `json:"cancelledTrips,omitempty"`
+	LastTripAt        *time.Time `json:"lastTripAt,omitempty"`
+	ID                string     `json:"id"`
+	DisplayName       *string    `json:"displayName"`
+	Active            bool       `json:"active"`
+	TripRestricted    bool       `json:"tripRestricted"`
+	CreatedAt         time.Time  `json:"createdAt"`
+	UpdatedAt         time.Time  `json:"updatedAt"`
+	AverageRating     *float64   `json:"averageRating"`
+	RatingCount       *int64     `json:"ratingCount,omitempty"`
+	Links             gin.H      `json:"links,omitempty"`
 }
 
 func registerAdminTripRiderRoutes(group *gin.RouterGroup, a *adminAPI) {
+	group.GET("/trip-workspace", a.tripWorkspace)
+	group.GET("/trip-workspace/:tripID/interstate", a.staffInterstateTrip)
+	group.GET("/trip-workspace/:tripID/notes", a.tripStaffNotes)
+	group.POST("/trip-workspace/:tripID/notes", a.requireCSRF, a.addTripStaffNote)
 	group.GET("/trips", a.listStaffTrips)
 	group.GET("/trips/:tripID/receipt", a.staffTripReceipt)
 	group.GET("/trips/:tripID", a.staffTripDetail)
@@ -189,7 +197,7 @@ func (a *adminAPI) listStaffRiders(ctx *gin.Context) {
 	if !ok {
 		return
 	}
-	rows, err := a.pool.Query(ctx.Request.Context(), `SELECT u.id::TEXT,u.active,u.rider_trip_restricted,u.created_at,u.updated_at,NULLIF(BTRIM(p.display_name),'') FROM users u LEFT JOIN rider_profiles p ON p.rider_id=u.id WHERE `+staffRiderWhere+` AND ($1::TIMESTAMPTZ IS NULL OR (u.created_at,u.id)<($1,$2::UUID)) ORDER BY u.created_at DESC,u.id DESC LIMIT $3`, at, id, limit+1, searchID, filters.status, filters.since, filters.market, filters.minimum, filters.maximum, filters.support)
+	rows, err := a.pool.Query(ctx.Request.Context(), `SELECT u.id::TEXT,u.active,u.rider_trip_restricted,u.created_at,u.updated_at,NULLIF(BTRIM(p.display_name),''),CASE WHEN $11 THEN (SELECT COUNT(*) FROM trips t WHERE t.rider_id=u.id) END,CASE WHEN $11 THEN (SELECT COUNT(*) FROM trips t WHERE t.rider_id=u.id AND t.status='cancelled') END,CASE WHEN $11 THEN (SELECT MAX(t.created_at) FROM trips t WHERE t.rider_id=u.id) END,CASE WHEN $11 THEN (SELECT COALESCE(SUM(ROUND(f.total_fare_minor)),0)::BIGINT FROM trips t JOIN ride_fares f ON f.id=t.ride_fare_id WHERE t.rider_id=u.id AND t.status='completed') END FROM users u LEFT JOIN rider_profiles p ON p.rider_id=u.id WHERE `+staffRiderWhere+` AND ($1::TIMESTAMPTZ IS NULL OR (u.created_at,u.id)<($1,$2::UUID)) ORDER BY u.created_at DESC,u.id DESC LIMIT $3`, at, id, limit+1, searchID, filters.status, filters.since, filters.market, filters.minimum, filters.maximum, filters.support, adminHasPermission(ctx, permissionTripRead))
 	if err != nil {
 		driverError(ctx, http.StatusServiceUnavailable, "riders_unavailable", "Riders are unavailable")
 		return
@@ -198,7 +206,7 @@ func (a *adminAPI) listStaffRiders(ctx *gin.Context) {
 	items := make([]staffRider, 0, limit+1)
 	for rows.Next() {
 		var item staffRider
-		if rows.Scan(&item.ID, &item.Active, &item.TripRestricted, &item.CreatedAt, &item.UpdatedAt, &item.DisplayName) != nil {
+		if rows.Scan(&item.ID, &item.Active, &item.TripRestricted, &item.CreatedAt, &item.UpdatedAt, &item.DisplayName, &item.TripCount, &item.CancelledTrips, &item.LastTripAt, &item.CompletedFareKobo) != nil {
 			driverError(ctx, http.StatusServiceUnavailable, "riders_unavailable", "Riders are unavailable")
 			return
 		}

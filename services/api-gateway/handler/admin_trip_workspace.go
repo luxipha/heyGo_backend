@@ -118,19 +118,24 @@ func (a *adminAPI) staffInterstateTrip(c *gin.Context) {
 		driverError(c, 503, "trips_unavailable", "Trip is unavailable")
 		return
 	}
-	v, e := readInterstateTrip(c.Request.Context(), a.pool, id, driver)
+	var trip json.RawMessage
+	e = a.pool.QueryRow(c.Request.Context(), `SELECT jsonb_build_object(
+ 'id',i.id,'status',i.status,'createdAt',i.created_at,'departAt',i.depart_at,
+ 'fromCity',i.from_city,'fromPoint',i.from_point,'toCity',i.to_city,'toPoint',i.to_point,
+ 'priceNaira',i.price_naira,'seats',i.seats,'requestsOpen',i.requests_open,
+ 'seatsBooked',inventory.booked,'seatsLeft',GREATEST(i.seats-inventory.booked,0),
+ 'bookings',COALESCE((SELECT jsonb_agg(jsonb_build_object('id',b.id,'seats',b.seats,'status',b.status,
+ 'name',CASE WHEN $2 THEN b.name ELSE 'Rider' END,
+ 'phoneMasked',CASE WHEN $2 THEN '•••• '||right(b.phone_e164,4) ELSE 'Hidden' END,
+ 'note',CASE WHEN $2 THEN b.note ELSE '' END,'source',b.source,'boardedAt',b.boarded_at,'createdAt',b.created_at)
+ ORDER BY b.created_at,b.id) FROM interstate_bookings b WHERE b.trip_id=i.id),'[]'::jsonb))
+ FROM interstate_trips i CROSS JOIN LATERAL(SELECT COALESCE(SUM(b.seats),0) AS booked FROM interstate_bookings b WHERE b.trip_id=i.id AND b.status='confirmed')inventory
+ WHERE i.id=$1::uuid`, id, adminHasPermission(c, permissionRiderRead)).Scan(&trip)
 	if e != nil {
 		driverError(c, 503, "trips_unavailable", "Trip is unavailable")
 		return
 	}
-	if !adminHasPermission(c, permissionRiderRead) {
-		for i := range v.Bookings {
-			v.Bookings[i].Name = "Rider"
-			v.Bookings[i].PhoneMasked = "Hidden"
-			v.Bookings[i].Note = ""
-		}
-	}
-	c.JSON(200, contracts.APIResponse{Data: gin.H{"trip": v, "driverId": driver}})
+	c.JSON(200, contracts.APIResponse{Data: gin.H{"trip": trip, "driverId": driver}})
 }
 
 func (a *adminAPI) workspaceTripExists(c *gin.Context) (string, string, bool) {

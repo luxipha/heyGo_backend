@@ -105,6 +105,7 @@ func NewHTTPHandler(bus *pubsub.Client, connMgr *messaging.ConnectionManager, au
 	registerRiderOffers(authenticated, pool)
 	registerFeatureInterest(authenticated, pool)
 	registerScheduledRoutes(authenticated, pool)
+	registerInterstateRoutes(authenticated, pool)
 	registerDeliveryRoutes(r, authenticated, pool, files, phoneAuth)
 	authenticated.GET("/auth/me", func(ctx *gin.Context) { currentUserHandler(ctx, pool) })
 	authenticated.POST("/auth/register", func(ctx *gin.Context) { registerRoleHandler(ctx, users) })

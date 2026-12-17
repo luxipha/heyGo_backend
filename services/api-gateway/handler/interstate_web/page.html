@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="robots" content="noindex,nofollow" />
+    <meta name="color-scheme" content="light dark" />
+    <title>heyGo · {{if .Found}}{{.Route}}{{else}}Interstate trip{{end}}</title>
+    <link rel="stylesheet" href="/delivery-web/assets/style.css" />
+  </head>
+  <body>
+    <main>
+      <a class="brand" href="/">heyGo</a>
+      {{if .Found}}
+      <h1>{{.Route}}</h1>
+      <p>{{.Departure}}</p>
+      <div class="card">
+        <h2>{{.Driver}}{{if .Vehicle}} · {{.Vehicle}}{{end}}</h2>
+        <p>Meet at {{.FromPoint}}{{if .FromArea}}, {{.FromArea}}{{end}}</p>
+        <p>Drop-off at {{.ToPoint}}{{if .ToArea}}, {{.ToArea}}{{end}}</p>
+        <p><strong>{{.Price}} a seat</strong>, cash to the driver</p>
+        <p>{{.Availability}}</p>
+      </div>
+      <p>
+        The driver books your seat with your phone number. Get the heyGo app
+        with that number to see your seat and trip updates.
+      </p>
+      {{else}}
+      <h1>Interstate trip</h1>
+      <p>{{.Message}}</p>
+      {{end}}
+      <a class="button primary" href="{{.AppURL}}">Get the heyGo app</a>
+    </main>
+  </body>
+</html>

@@ -45,6 +45,12 @@ func notificationForDriverEvent(kind string, raw json.RawMessage) *InboxNotifica
 	makeMessage := func(typ, title, body string) *InboxNotification {
 		return &InboxNotification{Type: typ, Title: title, Message: body, Data: raw}
 	}
+	if strings.HasPrefix(kind, "interstate.event.") {
+		if str("audience") != "driver" || str("title") == "" {
+			return nil
+		}
+		return makeMessage("trip", str("title"), str("message"))
+	}
 	if strings.HasPrefix(kind, "scheduled.event.") && str("audience") == "driver" {
 		if kind == "scheduled.event.offer" {
 			return makeMessage("dispatch", "Scheduled ride available", "A future ride is available in your service area. Open Scheduled rides to accept or decline.")

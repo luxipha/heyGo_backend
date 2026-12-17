@@ -36,6 +36,18 @@ type schedulePolicy struct {
 	FreeCancellation  int      `json:"freeCancellationMinutes"`
 	PickupWindow      int      `json:"pickupWindowMinutes"`
 	RiderReminder     int      `json:"riderReminderMinutes"`
+	// Interstate trips beta settings share this versioned record. A save that
+	// leaves the block out keeps the previous values.
+	Interstate *interstatePolicy `json:"interstate,omitempty"`
+}
+
+type interstatePolicy struct {
+	Enabled bool `json:"enabled"`
+	// Earliest departure, counted from when the trip is posted or edited.
+	MinNotice int `json:"minNoticeMinutes"`
+	// For rider seat requests, which come after the beta.
+	RequestAnswer  int `json:"requestAnswerMinutes"`
+	RequestConfirm int `json:"requestConfirmMinutes"`
 }
 type scheduleDB interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
@@ -44,7 +56,9 @@ type scheduleDB interface {
 func readSchedulePolicy(ctx context.Context, q scheduleDB) (schedulePolicy, error) {
 	var p schedulePolicy
 	p.AmendmentsEnabled = scheduledBookingEditsEnabled()
-	e := q.QueryRow(ctx, `SELECT version,enabled,market_codes,category_slugs,min_advance_minutes,max_advance_minutes,dispatch_minutes,readiness_minutes,free_cancellation_minutes,pickup_window_minutes,rider_reminder_minutes FROM scheduled_ride_policies ORDER BY version DESC LIMIT 1`).Scan(&p.Version, &p.Enabled, &p.Markets, &p.Categories, &p.MinAdvance, &p.MaxAdvance, &p.Dispatch, &p.Readiness, &p.FreeCancellation, &p.PickupWindow, &p.RiderReminder)
+	i := &interstatePolicy{}
+	e := q.QueryRow(ctx, `SELECT version,enabled,market_codes,category_slugs,min_advance_minutes,max_advance_minutes,dispatch_minutes,readiness_minutes,free_cancellation_minutes,pickup_window_minutes,rider_reminder_minutes,interstate_enabled,interstate_min_notice_minutes,interstate_request_answer_minutes,interstate_request_confirm_minutes FROM scheduled_ride_policies ORDER BY version DESC LIMIT 1`).Scan(&p.Version, &p.Enabled, &p.Markets, &p.Categories, &p.MinAdvance, &p.MaxAdvance, &p.Dispatch, &p.Readiness, &p.FreeCancellation, &p.PickupWindow, &p.RiderReminder, &i.Enabled, &i.MinNotice, &i.RequestAnswer, &i.RequestConfirm)
+	p.Interstate = i
 	return p, e
 }
 

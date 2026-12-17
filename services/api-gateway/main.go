@@ -131,6 +131,7 @@ func main() {
 	switch deliveryMode := env.GetString("PUBSUB_DELIVERY_MODE", "pull"); deliveryMode {
 	case "pull":
 		handler.StartScheduledRideJobs(ctx, pool)
+		handler.StartInterstateJobs(ctx, pool)
 		handler.StartPrivacyJobs(ctx, pool, files)
 		handler.StartSOSLocationPurge(ctx, pool)
 		handler.StartRefundJobs(ctx, pool)

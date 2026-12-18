@@ -21,11 +21,13 @@ type Coordinate struct {
 	Longitude float64 `json:"longitude"`
 }
 type Place struct {
-	ID       string     `json:"id"`
-	Name     string     `json:"name"`
-	Address  string     `json:"address"`
-	Location Coordinate `json:"location"`
-	Provider string     `json:"provider"`
+	State       string     `json:"state,omitempty"`
+	CountryCode string     `json:"countryCode,omitempty"`
+	ID          string     `json:"id"`
+	Name        string     `json:"name"`
+	Address     string     `json:"address"`
+	Location    Coordinate `json:"location"`
+	Provider    string     `json:"provider"`
 }
 
 // TurnContext is UI context, never authorization or proof of a valid quote.
@@ -346,9 +348,9 @@ func (p GooglePlaces) call(ctx context.Context, method, path string, body any) (
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Goog-Api-Key", p.Key)
-	mask := "id,formattedAddress,location"
+	mask := "id,displayName,formattedAddress,location,addressComponents"
 	if path == "/places:searchText" {
-		mask = "places.id,places.displayName,places.formattedAddress,places.location"
+		mask = "places.id,places.displayName,places.formattedAddress,places.location,places.addressComponents"
 	}
 	if path == "/places:autocomplete" {
 		mask = "suggestions.placePrediction.placeId,suggestions.placePrediction.text.text,suggestions.placePrediction.structuredFormat"
@@ -370,6 +372,11 @@ func (p GooglePlaces) call(ctx context.Context, method, path string, body any) (
 }
 
 type googlePlace struct {
+	Components []struct {
+		Long  string   `json:"longText"`
+		Short string   `json:"shortText"`
+		Types []string `json:"types"`
+	} `json:"addressComponents"`
 	ID          string `json:"id"`
 	DisplayName struct {
 		Text string `json:"text"`
@@ -383,7 +390,18 @@ func (p googlePlace) public() Place {
 	if name == "" {
 		name = strings.TrimSpace(strings.Split(p.Address, ",")[0])
 	}
-	return Place{ID: p.ID, Name: name, Address: p.Address, Location: p.Location, Provider: "google"}
+	out := Place{ID: p.ID, Name: name, Address: p.Address, Location: p.Location, Provider: "google"}
+	for _, c := range p.Components {
+		for _, kind := range c.Types {
+			if kind == "administrative_area_level_1" {
+				out.State = c.Long
+			}
+			if kind == "country" {
+				out.CountryCode = strings.ToLower(c.Short)
+			}
+		}
+	}
+	return out
 }
 func (p GooglePlaces) Search(ctx context.Context, query string, bias *Coordinate) ([]Place, error) {
 	body := map[string]any{"textQuery": query, "regionCode": "NG", "languageCode": "en", "pageSize": 5}

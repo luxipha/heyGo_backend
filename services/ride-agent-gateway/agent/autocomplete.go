@@ -82,12 +82,14 @@ type GeoapifyPlaces struct {
 	Client       *http.Client
 }
 type geoapifyResult struct {
-	ID        string  `json:"place_id"`
-	Name      string  `json:"name"`
-	Address   string  `json:"formatted"`
-	Line1     string  `json:"address_line1"`
-	Latitude  float64 `json:"lat"`
-	Longitude float64 `json:"lon"`
+	State       string  `json:"state"`
+	CountryCode string  `json:"country_code"`
+	ID          string  `json:"place_id"`
+	Name        string  `json:"name"`
+	Address     string  `json:"formatted"`
+	Line1       string  `json:"address_line1"`
+	Latitude    float64 `json:"lat"`
+	Longitude   float64 `json:"lon"`
 }
 
 func (r geoapifyResult) place() (Place, bool) {
@@ -103,7 +105,7 @@ func (r geoapifyResult) place() (Place, bool) {
 	if !placeID.MatchString(id) || r.ID == "" || name == "" || len(name) > 256 || len(r.Address) > 1024 || !ValidLocation(point) {
 		return Place{}, false
 	}
-	return Place{id, name, r.Address, point, "geoapify"}, true
+	return Place{ID: id, Name: name, Address: r.Address, Location: point, Provider: "geoapify", State: r.State, CountryCode: r.CountryCode}, true
 }
 func (p GeoapifyPlaces) referenceKey(id string) string {
 	base := p.BaseURL

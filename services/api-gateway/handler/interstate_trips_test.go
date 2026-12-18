@@ -85,8 +85,8 @@ func TestInterstateRoutesAndFormatting(t *testing.T) {
 	if city, ok := interstateCity(" enugu "); !ok || city != "Enugu" {
 		t.Fatalf("city = %q %v", city, ok)
 	}
-	if _, ok := interstateCity("Kano"); ok {
-		t.Fatal("Kano is not a beta city")
+	if _, ok := interstateCity("Kano"); !ok {
+		t.Fatal("custom Nigerian city syntax rejected")
 	}
 	if !interstateRouteAllowed("Lagos", "Enugu") || !interstateRouteAllowed("Benin", "Lagos") || interstateRouteAllowed("Enugu", "Benin") || interstateRouteAllowed("Lagos", "Lagos") {
 		t.Fatal("route rules")

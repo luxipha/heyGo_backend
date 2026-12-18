@@ -1,12 +1,8 @@
 package handler
 
-// Interstate trips beta (December 2026). A driver posts seats on a trip
-// between Lagos and another city and adds each booking themselves; riders pay
-// the driver cash on the day. heyGo moves no money and charges no fees.
-//
-// A booking belongs to whichever active rider has the same verified phone
-// number, so a rider who installs the app after being booked still sees the
-// seat. Rider seat requests come after the beta.
+// Interstate trips: Riders request seats on a Driver's posted trip.
+// Only Driver acceptance confirms a booking and consumes passenger capacity.
+// Legacy bookings without rider_id remain linked by verified phone.
 
 import (
 	"context"
@@ -29,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	gatewayauth "github.com/luxipha/heyGo_backend/services/api-gateway/auth"
+	"github.com/luxipha/heyGo_backend/services/ride-agent-gateway/agent"
 	"github.com/luxipha/heyGo_backend/shared/messaging"
 	"github.com/luxipha/heyGo_backend/shared/observe/logs"
 )
@@ -49,14 +46,20 @@ const (
 // Nigeria does not observe daylight saving; a fixed zone avoids tzdata.
 var lagosTime = time.FixedZone("WAT", 3600)
 
-var interstateCities = []string{"Lagos", "Enugu", "Benin", "Owerri", "Ibadan", "Abeokuta"}
+var interstateCities = []string{"Ibadan", "Ijebu Ode", "Benin City", "Akure", "Ekiti", "Onitsha"}
 
 func interstateCity(name string) (string, bool) {
 	name = strings.TrimSpace(name)
-	for _, city := range interstateCities {
+	if strings.EqualFold(name, "Benin") {
+		name = "Benin City"
+	}
+	for _, city := range append(append([]string{}, interstateCities...), "Lagos", "Enugu", "Owerri", "Abeokuta") {
 		if strings.EqualFold(city, name) {
 			return city, true
 		}
+	}
+	if len([]rune(name)) >= 2 && len([]rune(name)) <= 40 && !strings.ContainsAny(name, "\n\r\t<>") {
+		return name, true
 	}
 	return "", false
 }
@@ -75,9 +78,9 @@ var interstateDemandWindows = []struct {
 	Label  string
 	Routes []interstateDemandRoute
 }{
-	{"Before Christmas", []interstateDemandRoute{{"Lagos", "Enugu", 25000}, {"Lagos", "Benin", 18000}, {"Lagos", "Owerri", 24000}, {"Lagos", "Ibadan", 9000}}},
-	{"After Christmas", []interstateDemandRoute{{"Enugu", "Lagos", 25000}, {"Benin", "Lagos", 18000}, {"Owerri", "Lagos", 24000}, {"Ibadan", "Lagos", 9000}}},
-	{"New Year", []interstateDemandRoute{{"Lagos", "Abeokuta", 8000}, {"Lagos", "Ibadan", 9000}, {"Lagos", "Benin", 18000}, {"Lagos", "Enugu", 25000}}},
+	{"Before Christmas", []interstateDemandRoute{{"Lagos", "Benin City", 18000}, {"Lagos", "Ibadan", 9000}}},
+	{"After Christmas", []interstateDemandRoute{{"Benin City", "Lagos", 18000}, {"Ibadan", "Lagos", 9000}}},
+	{"New Year", []interstateDemandRoute{{"Lagos", "Ibadan", 9000}, {"Lagos", "Benin City", 18000}}},
 }
 
 // interstateRidersWaiting is a generated count (product decision for the
@@ -212,15 +215,16 @@ type interstateDB interface {
 }
 
 type interstateBookingView struct {
-	ID          string    `json:"id"`
-	Name        string    `json:"name"`
-	PhoneMasked string    `json:"phoneMasked"`
-	Seats       int       `json:"seats"`
-	Note        string    `json:"note"`
-	Status      string    `json:"status"`
-	Source      string    `json:"source"`
-	Boarded     bool      `json:"boarded"`
-	CreatedAt   time.Time `json:"createdAt"`
+	ID          string     `json:"id"`
+	Name        string     `json:"name"`
+	PhoneMasked string     `json:"phoneMasked"`
+	Seats       int        `json:"seats"`
+	Note        string     `json:"note"`
+	Status      string     `json:"status"`
+	Source      string     `json:"source"`
+	Boarded     bool       `json:"boarded"`
+	CreatedAt   time.Time  `json:"createdAt"`
+	ExpiresAt   *time.Time `json:"expiresAt,omitempty"`
 }
 
 type interstateTripView struct {
@@ -230,6 +234,8 @@ type interstateTripView struct {
 	ToCity            string                  `json:"toCity"`
 	FromPoint         string                  `json:"fromPoint"`
 	ToPoint           string                  `json:"toPoint"`
+	FromPlace         *agent.Place            `json:"fromPlace,omitempty"`
+	ToPlace           *agent.Place            `json:"toPlace,omitempty"`
 	FromArea          string                  `json:"fromArea"`
 	ToArea            string                  `json:"toArea"`
 	DepartAt          time.Time               `json:"departAt"`
@@ -260,10 +266,10 @@ func readInterstateTrip(ctx context.Context, q interstateDB, tripID, driver stri
 	var v interstateTripView
 	err := q.QueryRow(ctx, `SELECT t.id::text,t.status,t.from_city,t.to_city,t.from_point,t.to_point,t.from_area,t.to_area,t.depart_at,t.seats,
 		LEAST(COALESCE(v.passenger_seats,$3),$4),t.price_naira,t.requests_open,t.share_code,t.return_of_trip_id::text,t.revision,
-		(SELECT f.rating FROM interstate_trip_feedback f WHERE f.trip_id=t.id),t.started_at,t.completed_at,t.cancelled_at
+		(SELECT f.rating FROM interstate_trip_feedback f WHERE f.trip_id=t.id),t.started_at,t.completed_at,t.cancelled_at,t.from_place,t.to_place
 		FROM interstate_trips t LEFT JOIN driver_vehicle_records v ON v.id=t.vehicle_id WHERE t.id=$1::uuid AND t.driver_id=$2::uuid`,
 		tripID, driver, interstateDefaultSeats, interstateMaxSeats).Scan(&v.ID, &v.Status, &v.FromCity, &v.ToCity, &v.FromPoint, &v.ToPoint, &v.FromArea, &v.ToArea, &v.DepartAt, &v.Seats,
-		&v.MaxSeats, &v.PriceNaira, &v.RequestsOpen, &v.ShareCode, &v.ReturnOfTripID, &v.Revision, &v.Feedback, &v.StartedAt, &v.CompletedAt, &v.CancelledAt)
+		&v.MaxSeats, &v.PriceNaira, &v.RequestsOpen, &v.ShareCode, &v.ReturnOfTripID, &v.Revision, &v.Feedback, &v.StartedAt, &v.CompletedAt, &v.CancelledAt, &v.FromPlace, &v.ToPlace)
 	if err != nil {
 		return v, err
 	}
@@ -271,7 +277,7 @@ func readInterstateTrip(ctx context.Context, q interstateDB, tripID, driver stri
 		v.MaxSeats = v.Seats
 	}
 	v.ShareURL = interstateShareURL(v.ShareCode)
-	rows, err := q.Query(ctx, `SELECT id::text,name,phone_e164,seats,note,status,source,boarded_at IS NOT NULL,created_at
+	rows, err := q.Query(ctx, `SELECT id::text,name,phone_e164,seats,note,status,source,boarded_at IS NOT NULL,created_at,expires_at
 		FROM interstate_bookings WHERE trip_id=$1::uuid AND status<>'removed' ORDER BY created_at,id`, tripID)
 	if err != nil {
 		return v, err
@@ -281,7 +287,7 @@ func readInterstateTrip(ctx context.Context, q interstateDB, tripID, driver stri
 	for rows.Next() {
 		var b interstateBookingView
 		var phone string
-		if err = rows.Scan(&b.ID, &b.Name, &phone, &b.Seats, &b.Note, &b.Status, &b.Source, &b.Boarded, &b.CreatedAt); err != nil {
+		if err = rows.Scan(&b.ID, &b.Name, &phone, &b.Seats, &b.Note, &b.Status, &b.Source, &b.Boarded, &b.CreatedAt, &b.ExpiresAt); err != nil {
 			return v, err
 		}
 		b.PhoneMasked = maskInterstatePhone(phone)
@@ -304,8 +310,9 @@ func readInterstateTrip(ctx context.Context, q interstateDB, tripID, driver stri
 }
 
 type interstateAPI struct {
-	pool *pgxpool.Pool
-	now  func() time.Time
+	pool         *pgxpool.Pool
+	resolvePlace func(context.Context, string) (agent.Place, error)
+	now          func() time.Time
 }
 
 func (a *interstateAPI) clock() time.Time {
@@ -326,13 +333,20 @@ func registerInterstateRoutes(group *gin.RouterGroup, pool *pgxpool.Pool) {
 func (a *interstateAPI) register(group *gin.RouterGroup) {
 	d := group.Group("/driver/interstate", gatewayauth.RequireRole("driver"))
 	d.GET("/demand", a.demand)
+	d.GET("/config", a.placeConfig)
+	d.GET("/places", a.places)
+	d.POST("/places/resolve", a.resolvePlacePoint)
 	d.GET("/trip", a.liveTrip)
 	d.POST("/trips", a.create)
 	d.GET("/trips/:tripID", a.trip)
 	d.PATCH("/trips/:tripID", a.edit)
 	d.POST("/trips/:tripID/requests/close", func(c *gin.Context) { a.setRequestsOpen(c, false) })
 	d.POST("/trips/:tripID/requests/open", func(c *gin.Context) { a.setRequestsOpen(c, true) })
-	d.POST("/trips/:tripID/bookings", a.addBooking)
+	d.POST("/trips/:tripID/bookings", func(c *gin.Context) {
+		driverError(c, 410, "interstate_request_required", "Riders request seats from the posted trip. Accept their request to book.")
+	})
+	d.POST("/trips/:tripID/requests/:bookingID/accept", a.answerRequest(true))
+	d.POST("/trips/:tripID/requests/:bookingID/decline", a.answerRequest(false))
 	d.DELETE("/trips/:tripID/bookings/:bookingID", a.removeBooking)
 	d.POST("/trips/:tripID/cancel", a.cancel)
 	d.POST("/trips/:tripID/boarding", a.boarding)
@@ -342,6 +356,14 @@ func (a *interstateAPI) register(group *gin.RouterGroup) {
 	d.GET("/trips/:tripID/contact/:bookingID", a.contact)
 	r := group.Group("/rider/interstate", gatewayauth.RequireRole("rider"))
 	r.GET("/seats", a.riderSeats)
+	r.GET("/seats/:bookingID", a.riderSeats)
+	r.GET("/seats/:bookingID/contact", a.riderContact)
+	r.GET("/trips", a.riderTrips)
+	r.GET("/config", a.placeConfig)
+	r.POST("/trips/:tripID/requests", a.requestSeats)
+	r.DELETE("/requests/:bookingID", a.withdrawRequest)
+	r.POST("/seats/:bookingID/cancel", a.cancelSeat)
+	r.POST("/seats/:bookingID/reconfirm", a.reconfirmSeat)
 }
 
 func (a *interstateAPI) demand(c *gin.Context) {
@@ -444,6 +466,8 @@ func validInterstatePrice(p int) bool {
 func (a *interstateAPI) create(c *gin.Context) {
 	var b struct {
 		FromCity       string    `json:"fromCity"`
+		FromPlaceID    string    `json:"fromPlaceId"`
+		ToPlaceID      string    `json:"toPlaceId"`
 		ToCity         string    `json:"toCity"`
 		FromPoint      string    `json:"fromPoint"`
 		ToPoint        string    `json:"toPoint"`
@@ -467,6 +491,26 @@ func (a *interstateAPI) create(c *gin.Context) {
 	if !validInterstatePoint(b.FromPoint) || !validInterstatePoint(b.ToPoint) || len([]rune(b.FromArea)) > 120 || len([]rune(b.ToArea)) > 120 {
 		driverError(c, 400, "invalid_interstate_points", "Add a pickup and drop-off point riders can find.")
 		return
+	}
+	fromPlace, placeErr := a.resolvePoint(c.Request.Context(), from, b.FromPlaceID)
+	if placeErr != nil {
+		interstateFail(c, placeErr)
+		return
+	}
+	toPlace, placeErr := a.resolvePoint(c.Request.Context(), to, b.ToPlaceID)
+	if placeErr != nil {
+		interstateFail(c, placeErr)
+		return
+	}
+	b.FromPoint = fromPlace.Name
+	b.ToPoint = toPlace.Name
+	b.FromArea = fromPlace.Address
+	b.ToArea = toPlace.Address
+	if len([]rune(b.FromArea)) > 120 {
+		b.FromArea = string([]rune(b.FromArea)[:120])
+	}
+	if len([]rune(b.ToArea)) > 120 {
+		b.ToArea = string([]rune(b.ToArea)[:120])
 	}
 	if !validInterstatePrice(b.PriceNaira) {
 		driverError(c, 400, "invalid_interstate_price", "Set a seat price from ₦1,000, in steps of ₦500.")
@@ -533,6 +577,14 @@ func (a *interstateAPI) create(c *gin.Context) {
 			returnOf = &b.ReturnOfTripID
 		}
 	}
+	if err = saveInterstatePlace(ctx, tx, driver, from, fromPlace); err != nil {
+		interstateFail(c, err)
+		return
+	}
+	if err = saveInterstatePlace(ctx, tx, driver, to, toPlace); err != nil {
+		interstateFail(c, err)
+		return
+	}
 	first, err := interstateDriverFirstName(ctx, tx, driver)
 	if err != nil {
 		interstateFail(c, err)
@@ -557,6 +609,12 @@ func (a *interstateAPI) create(c *gin.Context) {
 	}
 	if !inserted {
 		interstateFail(c, errors.New("no free interstate share code"))
+		return
+	}
+	fromRaw, _ := json.Marshal(fromPlace)
+	toRaw, _ := json.Marshal(toPlace)
+	if _, err = tx.Exec(ctx, `UPDATE interstate_trips SET from_place=$2,to_place=$3 WHERE id=$1::uuid`, id, fromRaw, toRaw); err != nil {
+		interstateFail(c, err)
 		return
 	}
 	v, err := readInterstateTrip(ctx, tx, id, driver)
@@ -655,20 +713,70 @@ func interstateStatusMessage(status string) string {
 
 func (a *interstateAPI) edit(c *gin.Context) {
 	var b struct {
-		Revision   int64      `json:"revision"`
-		FromPoint  *string    `json:"fromPoint"`
-		ToPoint    *string    `json:"toPoint"`
-		FromArea   *string    `json:"fromArea"`
-		ToArea     *string    `json:"toArea"`
-		DepartAt   *time.Time `json:"departAt"`
-		Seats      *int       `json:"seats"`
-		PriceNaira *int       `json:"priceNaira"`
+		Revision    int64      `json:"revision"`
+		FromPlaceID *string    `json:"fromPlaceId"`
+		ToPlaceID   *string    `json:"toPlaceId"`
+		FromPoint   *string    `json:"fromPoint"`
+		ToPoint     *string    `json:"toPoint"`
+		FromArea    *string    `json:"fromArea"`
+		ToArea      *string    `json:"toArea"`
+		DepartAt    *time.Time `json:"departAt"`
+		Seats       *int       `json:"seats"`
+		PriceNaira  *int       `json:"priceNaira"`
 	}
 	if c.ShouldBindJSON(&b) != nil {
 		driverError(c, 400, "invalid_interstate_trip", "Check the trip details and try again.")
 		return
 	}
 	a.mutate(c, b.Revision, []string{"open"}, func(ctx context.Context, tx pgx.Tx, t *lockedInterstateTrip) error {
+		if b.FromPoint != nil || b.FromPlaceID != nil || b.FromArea != nil {
+			id := ""
+			if b.FromPlaceID != nil {
+				id = *b.FromPlaceID
+			}
+			var city string
+			if err := tx.QueryRow(ctx, `SELECT from_city FROM interstate_trips WHERE id=$1::uuid`, t.ID).Scan(&city); err != nil {
+				return err
+			}
+			p, err := a.resolvePoint(ctx, city, id)
+			if err != nil {
+				return err
+			}
+			raw, _ := json.Marshal(p)
+			if _, err = tx.Exec(ctx, `UPDATE interstate_trips SET from_place=$2,from_point=$3 WHERE id=$1::uuid`, t.ID, raw, p.Name); err != nil {
+				return err
+			}
+			b.FromPoint = &p.Name
+			area := string([]rune(p.Address)[:min(len([]rune(p.Address)), 120)])
+			b.FromArea = &area
+			if err = saveInterstatePlace(ctx, tx, t.Driver, city, p); err != nil {
+				return err
+			}
+		}
+		if b.ToPoint != nil || b.ToPlaceID != nil || b.ToArea != nil {
+			id := ""
+			if b.ToPlaceID != nil {
+				id = *b.ToPlaceID
+			}
+			var city string
+			if err := tx.QueryRow(ctx, `SELECT to_city FROM interstate_trips WHERE id=$1::uuid`, t.ID).Scan(&city); err != nil {
+				return err
+			}
+			p, err := a.resolvePoint(ctx, city, id)
+			if err != nil {
+				return err
+			}
+			raw, _ := json.Marshal(p)
+			if _, err = tx.Exec(ctx, `UPDATE interstate_trips SET to_place=$2,to_point=$3 WHERE id=$1::uuid`, t.ID, raw, p.Name); err != nil {
+				return err
+			}
+			b.ToPoint = &p.Name
+			area := string([]rune(p.Address)[:min(len([]rune(p.Address)), 120)])
+			b.ToArea = &area
+			if err = saveInterstatePlace(ctx, tx, t.Driver, city, p); err != nil {
+				return err
+			}
+		}
 		for _, p := range []*string{b.FromPoint, b.ToPoint} {
 			if p != nil && !validInterstatePoint(*p) {
 				return &interstateProblem{400, "invalid_interstate_points", "Add a pickup and drop-off point riders can find."}
@@ -726,6 +834,13 @@ func (a *interstateAPI) edit(c *gin.Context) {
 		if !timeChanged && !pointChanged {
 			return nil
 		}
+		// A response applies to the departure and meeting point the Rider saw.
+		if _, err := tx.Exec(ctx, `UPDATE interstate_bookings SET reconfirmed_at=NULL WHERE trip_id=$1::uuid AND status='confirmed'`, t.ID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE interstate_trips SET reminder_sent_at=NULL WHERE id=$1::uuid`, t.ID); err != nil {
+			return err
+		}
 		var at time.Time
 		var point string
 		if err := tx.QueryRow(ctx, `SELECT depart_at,from_point FROM interstate_trips WHERE id=$1::uuid`, t.ID).Scan(&at, &point); err != nil {
@@ -744,61 +859,6 @@ func (a *interstateAPI) setRequestsOpen(c *gin.Context, open bool) {
 	a.mutate(c, b.Revision, []string{"open"}, func(ctx context.Context, tx pgx.Tx, t *lockedInterstateTrip) error {
 		_, err := tx.Exec(ctx, `UPDATE interstate_trips SET requests_open=$2 WHERE id=$1::uuid`, t.ID, open)
 		return err
-	})
-}
-
-func (a *interstateAPI) addBooking(c *gin.Context) {
-	var b struct {
-		Revision int64  `json:"revision"`
-		Name     string `json:"name"`
-		Phone    string `json:"phone"`
-		Seats    int    `json:"seats"`
-	}
-	if c.ShouldBindJSON(&b) != nil {
-		driverError(c, 400, "invalid_interstate_booking", "Add a name, phone number and seats.")
-		return
-	}
-	name := strings.TrimSpace(b.Name)
-	phone, phoneOK := normalizeInterstatePhone(b.Phone)
-	switch {
-	case name == "" || len([]rune(name)) > 80:
-		driverError(c, 400, "invalid_interstate_booking", "Add the rider's name.")
-		return
-	case !phoneOK:
-		driverError(c, 400, "invalid_interstate_phone", "Enter a Nigerian mobile number.")
-		return
-	case b.Seats < 1 || b.Seats > interstateMaxSeats:
-		driverError(c, 400, "invalid_interstate_seats", "Book 1 to 6 seats.")
-		return
-	}
-	a.mutate(c, b.Revision, []string{"open"}, func(ctx context.Context, tx pgx.Tx, t *lockedInterstateTrip) error {
-		var eligible bool
-		if err := tx.QueryRow(ctx, `SELECT COALESCE((SELECT eligible_to_drive FROM driver_eligibility WHERE driver_id=$1::uuid),FALSE)`, t.Driver).Scan(&eligible); err != nil {
-			return err
-		}
-		if !eligible {
-			return &interstateProblem{403, "interstate_not_eligible", "Interstate trips are for approved car drivers."}
-		}
-		var booked int
-		if err := tx.QueryRow(ctx, `SELECT COALESCE(SUM(seats),0) FROM interstate_bookings WHERE trip_id=$1::uuid AND status='confirmed'`, t.ID).Scan(&booked); err != nil {
-			return err
-		}
-		if left := t.Seats - booked; b.Seats > left {
-			if left <= 0 {
-				return &interstateProblem{409, "interstate_trip_full", "Your car is full."}
-			}
-			return &interstateProblem{409, "interstate_not_enough_seats", fmt.Sprintf("Only %s left.", interstateSeatsLabel(left))}
-		}
-		id := uuid.NewString()
-		if _, err := tx.Exec(ctx, `INSERT INTO interstate_bookings(id,trip_id,name,phone_e164,seats,note)VALUES($1::uuid,$2::uuid,$3,$4,$5,'Added by you')`, id, t.ID, name, phone, b.Seats); err != nil {
-			return err
-		}
-		first, err := interstateDriverFirstName(ctx, tx, t.Driver)
-		if err != nil {
-			return err
-		}
-		return notifyInterstateRiders(ctx, tx, t.ID, t.Revision+1, id, "booked", "Your interstate seat is booked",
-			fmt.Sprintf("%s booked you %s from %s to %s, %s. Pay cash when you board.", first, interstateSeatsLabel(b.Seats), t.FromCity, t.ToCity, formatInterstateDeparture(t.DepartAt)))
 	})
 }
 
@@ -907,7 +967,10 @@ func (a *interstateAPI) complete(c *gin.Context) {
 	_ = c.ShouldBindJSON(&b)
 	a.mutate(c, b.Revision, []string{"started"}, func(ctx context.Context, tx pgx.Tx, t *lockedInterstateTrip) error {
 		_, err := tx.Exec(ctx, `UPDATE interstate_trips SET status='completed',completed_at=NOW() WHERE id=$1::uuid`, t.ID)
-		return err
+		if err != nil {
+			return err
+		}
+		return notifyInterstateRiders(ctx, tx, t.ID, t.Revision+1, "", "completed", "Your interstate trip is complete", fmt.Sprintf("Your trip to %s is complete.", t.ToCity))
 	})
 }
 
@@ -937,7 +1000,7 @@ func (a *interstateAPI) contact(c *gin.Context) {
 	}
 	var phone string
 	err := a.pool.QueryRow(c.Request.Context(), `SELECT b.phone_e164 FROM interstate_bookings b JOIN interstate_trips t ON t.id=b.trip_id
-		WHERE b.id=$1::uuid AND t.id=$2::uuid AND t.driver_id=$3::uuid AND b.status='confirmed'
+		WHERE b.id=$1::uuid AND t.id=$2::uuid AND t.driver_id=$3::uuid AND b.status IN ('confirmed','requested')
 		AND COALESCE(t.completed_at,t.cancelled_at,'infinity'::timestamptz)>$4`, c.Param("bookingID"), c.Param("tripID"), driverID(c), a.clock().Add(-interstateContactAfter)).Scan(&phone)
 	if errors.Is(err, pgx.ErrNoRows) {
 		driverError(c, 404, "interstate_booking_not_found", "This booking was not found.")
@@ -951,33 +1014,51 @@ func (a *interstateAPI) contact(c *gin.Context) {
 }
 
 type interstateRiderSeat struct {
-	ID              string    `json:"id"`
-	TripID          string    `json:"tripId"`
-	DepartAt        time.Time `json:"departAt"`
-	FromCity        string    `json:"fromCity"`
-	ToCity          string    `json:"toCity"`
-	FromPoint       string    `json:"fromPoint"`
-	ToPoint         string    `json:"toPoint"`
-	DriverFirstName string    `json:"driverFirstName"`
-	PriceNaira      int       `json:"priceNaira"`
-	Seats           int       `json:"seats"`
-	Status          string    `json:"status"`
-	TripStatus      string    `json:"tripStatus"`
+	BookingReference string     `json:"bookingReference"`
+	VehicleName      string     `json:"vehicleName"`
+	VehiclePlate     string     `json:"vehiclePlate"`
+	Rating           *float64   `json:"rating"`
+	CompletedTrips   int        `json:"completedTrips"`
+	CompletedAt      *time.Time `json:"completedAt,omitempty"`
+	ReconfirmedAt    *time.Time `json:"reconfirmedAt,omitempty"`
+	RequestedAt      time.Time  `json:"requestedAt"`
+	AcceptedAt       *time.Time `json:"acceptedAt,omitempty"`
+	ID               string     `json:"id"`
+	TripID           string     `json:"tripId"`
+	DepartAt         time.Time  `json:"departAt"`
+	FromCity         string     `json:"fromCity"`
+	ToCity           string     `json:"toCity"`
+	FromPoint        string     `json:"fromPoint"`
+	ToPoint          string     `json:"toPoint"`
+	DriverFirstName  string     `json:"driverFirstName"`
+	PriceNaira       int        `json:"priceNaira"`
+	Seats            int        `json:"seats"`
+	Status           string     `json:"status"`
+	TripStatus       string     `json:"tripStatus"`
 }
 
 // riderSeats lists upcoming seats booked with the rider's verified phone.
 func (a *interstateAPI) riderSeats(c *gin.Context) {
 	c.Header("Cache-Control", "private, no-store")
+	bookingID := c.Param("bookingID")
+	if bookingID != "" && uuid.Validate(bookingID) != nil {
+		driverError(c, 404, "interstate_booking_not_found", "This booking was not found.")
+		return
+	}
 	rows, err := a.pool.Query(c.Request.Context(), `SELECT b.id::text,t.id::text,t.depart_at,t.from_city,t.to_city,t.from_point,t.to_point,
 		COALESCE(NULLIF(split_part(btrim(ip.first_name),' ',1),''),NULLIF(split_part(btrim(p.display_name),' ',1),''),'Your driver'),
-		t.price_naira,b.seats,b.status,t.status
+		t.price_naira,b.seats,b.status,t.status,b.created_at,b.accepted_at,b.reconfirmed_at,
+ COALESCE((SELECT NULLIF(btrim(concat_ws(' ',v.color,v.make,v.model)),'') FROM driver_vehicles v WHERE v.driver_id=t.driver_id),''),
+ COALESCE((SELECT v.plate FROM driver_vehicles v WHERE v.driver_id=t.driver_id),''),
+ (SELECT ROUND(AVG(r.rating)::numeric,1)::float8 FROM trip_ratings r JOIN trips rt ON rt.id=r.trip_id WHERE r.subject_id=t.driver_id AND r.actor_id=rt.rider_id AND rt.assigned_driver_id=t.driver_id AND rt.status='completed'),
+ (SELECT COUNT(*) FROM trips WHERE assigned_driver_id=t.driver_id AND status='completed'),t.completed_at,b.booking_reference
 		FROM users u
-		JOIN interstate_bookings b ON b.phone_e164=u.phone_e164 AND b.status='confirmed'
-		JOIN interstate_trips t ON t.id=b.trip_id AND t.status IN ('open','started')
+		JOIN interstate_bookings b ON (b.rider_id=u.id OR (b.rider_id IS NULL AND b.phone_e164=u.phone_e164)) AND ($2<>'' OR b.status IN ('confirmed','requested','declined','expired'))
+		JOIN interstate_trips t ON t.id=b.trip_id AND ($2<>'' OR t.status IN ('open','started'))
 		LEFT JOIN driver_profiles p ON p.driver_id=t.driver_id
 		LEFT JOIN driver_identity_profiles ip ON ip.driver_id=t.driver_id
-		WHERE u.id=$1::uuid AND u.active AND u.phone_verified_at IS NOT NULL AND COALESCE(u.phone_e164,'')<>'' AND t.driver_id<>u.id
-		ORDER BY t.depart_at,b.id LIMIT 20`, riderAccountOwner(c))
+		WHERE u.id=$1::uuid AND u.active AND u.phone_verified_at IS NOT NULL AND COALESCE(u.phone_e164,'')<>'' AND t.driver_id<>u.id AND ($2='' OR b.id::text=$2)
+		ORDER BY t.depart_at,b.id LIMIT 20`, riderAccountOwner(c), bookingID)
 	if err != nil {
 		interstateFail(c, err)
 		return
@@ -986,7 +1067,7 @@ func (a *interstateAPI) riderSeats(c *gin.Context) {
 	seats := []interstateRiderSeat{}
 	for rows.Next() {
 		var s interstateRiderSeat
-		if err = rows.Scan(&s.ID, &s.TripID, &s.DepartAt, &s.FromCity, &s.ToCity, &s.FromPoint, &s.ToPoint, &s.DriverFirstName, &s.PriceNaira, &s.Seats, &s.Status, &s.TripStatus); err != nil {
+		if err = rows.Scan(&s.ID, &s.TripID, &s.DepartAt, &s.FromCity, &s.ToCity, &s.FromPoint, &s.ToPoint, &s.DriverFirstName, &s.PriceNaira, &s.Seats, &s.Status, &s.TripStatus, &s.RequestedAt, &s.AcceptedAt, &s.ReconfirmedAt, &s.VehicleName, &s.VehiclePlate, &s.Rating, &s.CompletedTrips, &s.CompletedAt, &s.BookingReference); err != nil {
 			interstateFail(c, err)
 			return
 		}
@@ -994,6 +1075,10 @@ func (a *interstateAPI) riderSeats(c *gin.Context) {
 	}
 	if err = rows.Err(); err != nil {
 		interstateFail(c, err)
+		return
+	}
+	if bookingID != "" && len(seats) == 0 {
+		driverError(c, 404, "interstate_booking_not_found", "This booking was not found.")
 		return
 	}
 	heroData(c, gin.H{"seats": seats})
@@ -1004,9 +1089,9 @@ func (a *interstateAPI) riderSeats(c *gin.Context) {
 // set). Riders without the app get nothing; the driver calls them.
 func notifyInterstateRiders(ctx context.Context, tx pgx.Tx, tripID string, revision int64, bookingID, kind, title, message string) error {
 	rows, err := tx.Query(ctx, `SELECT b.id::text,u.id::text FROM interstate_bookings b
-		JOIN users u ON u.phone_e164=b.phone_e164 AND u.active AND u.phone_verified_at IS NOT NULL AND 'rider'=ANY(u.roles)
+		JOIN users u ON (b.rider_id=u.id OR (b.rider_id IS NULL AND u.phone_e164=b.phone_e164)) AND u.active AND u.phone_verified_at IS NOT NULL AND 'rider'=ANY(u.roles)
 		JOIN interstate_trips t ON t.id=b.trip_id AND t.driver_id<>u.id
-		WHERE b.trip_id=$1::uuid AND ($2='' OR b.id::text=$2) AND (b.status='confirmed' OR ($2<>'' AND b.status='removed'))`, tripID, bookingID)
+		WHERE b.trip_id=$1::uuid AND ($2='' OR b.id::text=$2) AND ((b.status='confirmed' OR (b.status='requested' AND $3 IN ('changed','cancelled'))) OR ($2<>'' AND b.status IN ('removed','declined','expired','cancelled')))`, tripID, bookingID, kind)
 	if err != nil {
 		return err
 	}
@@ -1053,6 +1138,16 @@ func StartInterstateJobs(ctx context.Context, pool *pgxpool.Pool) {
 }
 
 func RunInterstateJobsOnce(ctx context.Context, pool *pgxpool.Pool, now time.Time) error {
+	for i := 0; i < 100; i++ {
+		found, err := expireInterstateRequests(ctx, pool, now)
+		if err != nil {
+			return err
+		}
+		if !found {
+			break
+		}
+	}
+
 	if _, err := pool.Exec(ctx, `UPDATE interstate_trips SET status='cancelled',cancelled_at=$1,requests_open=FALSE,revision=revision+1,updated_at=$1
 		WHERE status='open' AND depart_at<$2`, now, now.Add(-interstateStaleOpen)); err != nil {
 		return err

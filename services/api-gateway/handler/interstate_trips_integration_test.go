@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	gatewayauth "github.com/luxipha/heyGo_backend/services/api-gateway/auth"
+	"github.com/luxipha/heyGo_backend/services/ride-agent-gateway/agent"
 	shareddb "github.com/luxipha/heyGo_backend/shared/db"
 )
 
@@ -88,6 +89,13 @@ func TestInterstateTripsAgainstDatabase(t *testing.T) {
 	riderPhone := "+2348031234567"
 	exec(`INSERT INTO users(id,roles,email_verified,phone_verified_at,phone_e164)VALUES($1::uuid,ARRAY['rider'],true,NOW(),$2)`, rider, riderPhone)
 	exec(`INSERT INTO users(id,roles,email_verified)VALUES($1::uuid,ARRAY['rider'],true)`, stranger)
+	exec(`INSERT INTO rider_profiles(rider_id,display_name)VALUES($1::uuid,'Amaka O.')`, rider)
+	chidi := uuid.NewString()
+	ngozi := uuid.NewString()
+	exec(`INSERT INTO users(id,roles,phone_verified_at,phone_e164)VALUES($1::uuid,ARRAY['rider'],NOW(),'+2348061112222')`, ngozi)
+	exec(`INSERT INTO rider_profiles(rider_id,display_name)VALUES($1::uuid,'Ngozi')`, ngozi)
+	exec(`INSERT INTO users(id,roles,phone_verified_at,phone_e164)VALUES($1::uuid,ARRAY['rider'],NOW(),'+2348051112222')`, chidi)
+	exec(`INSERT INTO rider_profiles(rider_id,display_name)VALUES($1::uuid,'Chidi')`, chidi)
 	var eligible bool
 	if e = pool.QueryRow(ctx, `SELECT eligible_to_drive FROM driver_eligibility WHERE driver_id=$1::uuid`, driver).Scan(&eligible); e != nil || !eligible {
 		t.Fatalf("seeded driver not eligible: %v", e)
@@ -96,6 +104,16 @@ func TestInterstateTripsAgainstDatabase(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	clock := now
 	api := &interstateAPI{pool: pool, now: func() time.Time { return clock }}
+	api.resolvePlace = func(ctx context.Context, id string) (agent.Place, error) {
+		city, name := "Lagos", "Ojota park gate"
+		if id == "ibadan-gate" {
+			city = "Ibadan"
+			name = "Iwo Road junction"
+		}
+		area := interstateAreas[city]
+		return agent.Place{ID: id, Name: name, Address: name + ", " + city, State: area.State, CountryCode: "ng", Location: area.Center}, nil
+	}
+
 	router := gin.New()
 	group := router.Group("", func(c *gin.Context) {
 		roles := []string{"driver"}
@@ -133,7 +151,7 @@ func TestInterstateTripsAgainstDatabase(t *testing.T) {
 		req := httptest.NewRequest(method, path, reader)
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Owner", owner)
-		if owner == rider || owner == stranger {
+		if owner == rider || owner == stranger || owner == chidi || owner == ngozi {
 			req.Header.Set("X-Role", "rider")
 		}
 		w := httptest.NewRecorder()
@@ -155,7 +173,7 @@ func TestInterstateTripsAgainstDatabase(t *testing.T) {
 		}
 		return b.Data
 	}
-	post := map[string]any{"fromCity": "lagos", "toCity": "Enugu", "fromPoint": "Ojota park gate", "toPoint": "Holy Ghost junction",
+	post := map[string]any{"fromPlaceId": "lagos-gate", "toPlaceId": "ibadan-gate", "fromCity": "lagos", "toCity": "Ibadan", "fromPoint": "Ojota park gate", "toPoint": "Iwo Road junction",
 		"departAt": now.Add(13 * time.Hour), "seats": 4, "priceNaira": 25000}
 
 	// Off until Admin switches it on.
@@ -178,7 +196,7 @@ func TestInterstateTripsAgainstDatabase(t *testing.T) {
 	if errCode(call("POST", "/driver/interstate/trips", driver, early, 400)) != "invalid_interstate_seats" {
 		t.Fatal("seats above the car's passenger seats accepted")
 	}
-	early["seats"], early["toCity"], early["fromCity"] = 4, "Benin", "Enugu"
+	early["seats"], early["toCity"], early["fromCity"] = 4, "Benin", "Ibadan"
 	if errCode(call("POST", "/driver/interstate/trips", driver, early, 400)) != "interstate_route_unavailable" {
 		t.Fatal("non-Lagos route accepted")
 	}
@@ -196,36 +214,66 @@ func TestInterstateTripsAgainstDatabase(t *testing.T) {
 	}
 	call("GET", "/driver/interstate/trips/"+v.ID, other, nil, 404)
 
-	// Bookings: the rider's phone links the seat; a stranger's does not.
+	// Search history is scoped to the Driver, not global.
+	history := string(call("GET", "/driver/interstate/places?city=Lagos", driver, nil, 200))
+	if !strings.Contains(history, "lagos-gate") {
+		t.Fatal("posted pickup not saved")
+	}
+	history = string(call("GET", "/driver/interstate/places?city=Lagos", other, nil, 200))
+	if strings.Contains(history, "lagos-gate") {
+		t.Fatal("another driver's places leaked")
+	}
 	base := "/driver/interstate/trips/" + v.ID
-	if errCode(call("POST", base+"/bookings", driver, map[string]any{"name": "Amaka O.", "phone": "12345", "seats": 1}, 400)) != "invalid_interstate_phone" {
-		t.Fatal("bad phone accepted")
+	call("POST", base+"/bookings", driver, map[string]any{"name": "Manual", "phone": "08031234567", "seats": 1}, 410)
+	request := func(tripID, owner string, n int) string {
+		t.Helper()
+		var result struct{ Data struct{ ID, Status string } }
+		_ = json.Unmarshal(call("POST", "/rider/interstate/trips/"+tripID+"/requests", owner, map[string]any{"seats": n, "note": "At Ojota gate"}, 201), &result)
+		if result.Data.Status != "requested" {
+			t.Fatal("request already confirmed")
+		}
+		return result.Data.ID
 	}
-	v = tripOf(call("POST", base+"/bookings", driver, map[string]any{"name": "Amaka O.", "phone": "0803 123 4567", "seats": 2}, 200))
-	if v.SeatsBooked != 2 || v.SeatsLeft != 2 || v.Full || len(v.Bookings) != 1 || v.Bookings[0].PhoneMasked != "0803 *** 4567" || v.CashExpectedNaira != 50000 {
-		t.Fatalf("after booking %+v", v)
+	amaka := request(v.ID, rider, 2)
+	v = tripOf(call("GET", base, driver, nil, 200))
+	if v.SeatsBooked != 0 || v.SeatsLeft != 4 || v.CashExpectedNaira != 0 || len(v.Bookings) != 1 {
+		t.Fatalf("pending consumed capacity: %+v", v)
 	}
-	amaka := v.Bookings[0].ID
-	if count(`SELECT COUNT(*) FROM rider_notifications WHERE rider_id=$1::uuid AND title='Your interstate seat is booked' AND message LIKE 'Tunde booked you 2 seats from Lagos to Enugu,%'`, rider) != 1 {
-		t.Fatal("rider not told about the booking")
+	call("POST", base+"/requests/"+amaka+"/accept", other, nil, 404)
+	// A retry is idempotent and cannot change the original request's seat count.
+	var retry struct{ Data struct{ ID string } }
+	_ = json.Unmarshal(call("POST", "/rider/interstate/trips/"+v.ID+"/requests", rider, map[string]any{"seats": 1}, 200), &retry)
+	if retry.Data.ID != amaka {
+		t.Fatal("duplicate request")
 	}
-	if errCode(call("POST", base+"/bookings", driver, map[string]any{"revision": v.Revision - 1, "name": "Chidi", "phone": "08051112222", "seats": 1}, 409)) != "interstate_stale" {
-		t.Fatal("stale revision accepted")
+	call("GET", base+"/contact/"+amaka, driver, nil, 200)
+	v = tripOf(call("POST", base+"/requests/"+amaka+"/accept", driver, nil, 200))
+	if v.SeatsBooked != 2 || v.SeatsLeft != 2 || v.CashExpectedNaira != 50000 || v.Bookings[0].Name != "Amaka O." || v.Bookings[0].PhoneMasked != "0803 *** 4567" {
+		t.Fatalf("accepted %+v", v)
 	}
-	if errCode(call("POST", base+"/bookings", driver, map[string]any{"name": "Chidi", "phone": "08051112222", "seats": 3}, 409)) != "interstate_not_enough_seats" {
-		t.Fatal("overbooked")
+	call("DELETE", "/rider/interstate/requests/"+amaka, rider, nil, 409)
+	if count(`SELECT COUNT(*) FROM rider_notifications WHERE rider_id=$1::uuid AND title='Your interstate seat is booked'`, rider) != 1 {
+		t.Fatal("acceptance notification")
 	}
-	v = tripOf(call("POST", base+"/bookings", driver, map[string]any{"name": "Chidi", "phone": "08051112222", "seats": 2}, 200))
+	pending := request(v.ID, chidi, 2)
+	competing := request(v.ID, ngozi, 2)
+	if errCode(call("POST", base+"/requests/"+pending+"/accept", driver, map[string]any{"revision": v.Revision - 1}, 409)) != "interstate_stale" {
+		t.Fatal("stale accept")
+	}
+	v = tripOf(call("POST", base+"/requests/"+pending+"/accept", driver, nil, 200))
 	if !v.Full || v.SeatsLeft != 0 {
 		t.Fatalf("car not full %+v", v)
 	}
-	if errCode(call("POST", base+"/bookings", driver, map[string]any{"name": "Ngozi", "phone": "08061112222", "seats": 1}, 409)) != "interstate_trip_full" {
-		t.Fatal("booked a full car")
-	}
+	call("POST", "/rider/interstate/trips/"+v.ID+"/requests", stranger, map[string]any{"seats": 1}, 403)
 	if errCode(call("PATCH", base, driver, map[string]any{"seats": 3}, 400)) != "invalid_interstate_seats" {
 		t.Fatal("seats cut below bookings")
 	}
-
+	public := string(call("GET", "/rider/interstate/trips", stranger, nil, 200))
+	if strings.Contains(public, "Amaka") || strings.Contains(public, "phone") || strings.Contains(public, "bookings") {
+		t.Fatal("passenger data leaked")
+	}
+	call("POST", base+"/requests/"+competing+"/accept", driver, nil, 409)
+	call("POST", base+"/requests/"+competing+"/decline", driver, nil, 200)
 	// The rider sees the seat; another rider does not.
 	var seats struct {
 		Data struct {
@@ -253,7 +301,7 @@ func TestInterstateTripsAgainstDatabase(t *testing.T) {
 	// The share page shows the trip, never phone numbers.
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, httptest.NewRequest("GET", "/t/"+strings.ToLower(v.ShareCode), nil))
-	if w.Code != 200 || !strings.Contains(w.Body.String(), "Lagos → Enugu") || !strings.Contains(w.Body.String(), "This car is full.") || strings.Contains(w.Body.String(), "0803") {
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "Lagos → Ibadan") || !strings.Contains(w.Body.String(), "This car is full.") || strings.Contains(w.Body.String(), "0803") {
 		t.Fatalf("share page %d %s", w.Code, w.Body)
 	}
 
@@ -275,16 +323,25 @@ func TestInterstateTripsAgainstDatabase(t *testing.T) {
 	if v.BoardedSeats != 2 {
 		t.Fatal("boarding")
 	}
+	call("POST", "/rider/interstate/seats/"+amaka+"/cancel", rider, nil, 409)
 	v = tripOf(call("POST", base+"/start", driver, nil, 200))
 	if v.Status != "started" || count(`SELECT COUNT(*) FROM rider_notifications WHERE rider_id=$1::uuid AND title='Your interstate trip has started'`, rider) != 1 {
 		t.Fatal("start")
 	}
+	call("POST", "/rider/interstate/seats/"+amaka+"/cancel", rider, nil, 409)
 	if errCode(call("POST", base+"/cancel", driver, nil, 409)) != "interstate_trip_started" {
 		t.Fatal("cancelled a started trip")
 	}
 	v = tripOf(call("POST", base+"/complete", driver, nil, 200))
-	if v.Status != "completed" {
+	if v.Status != "completed" || count(`SELECT COUNT(*) FROM rider_notifications WHERE rider_id=$1::uuid AND title='Your interstate trip is complete'`, rider) != 1 {
 		t.Fatal("complete")
+	}
+	var finished struct {
+		Data struct{ Seats []interstateRiderSeat }
+	}
+	_ = json.Unmarshal(call("GET", "/rider/interstate/seats/"+amaka, rider, nil, 200), &finished)
+	if len(finished.Data.Seats) != 1 || finished.Data.Seats[0].TripStatus != "completed" || finished.Data.Seats[0].CompletedAt == nil || finished.Data.Seats[0].VehicleName == "" || len(finished.Data.Seats[0].BookingReference) != 8 {
+		t.Fatal("completed booking lost state or vehicle metadata")
 	}
 	call("POST", base+"/feedback", driver, map[string]any{"rating": 3}, 200)
 	call("GET", "/driver/interstate/trip", driver, nil, 404)
@@ -295,15 +352,18 @@ func TestInterstateTripsAgainstDatabase(t *testing.T) {
 
 	// Return trip, then cancel it: bookings are cancelled and riders told.
 	clock = now
-	back := map[string]any{"fromCity": "Enugu", "toCity": "Lagos", "fromPoint": "Holy Ghost junction", "toPoint": "Ojota park gate",
+	back := map[string]any{"fromPlaceId": "ibadan-gate", "toPlaceId": "lagos-gate", "fromCity": "Ibadan", "toCity": "Lagos", "fromPoint": "Iwo Road junction", "toPoint": "Ojota park gate",
 		"departAt": now.Add(36 * time.Hour), "seats": 4, "priceNaira": 25000, "returnOfTripId": v.ID}
 	r := tripOf(call("POST", "/driver/interstate/trips", driver, back, 201))
 	rbase := "/driver/interstate/trips/" + r.ID
-	r = tripOf(call("POST", rbase+"/bookings", driver, map[string]any{"name": "Amaka O.", "phone": "+2348031234567", "seats": 1}, 200))
+	rid := request(r.ID, rider, 1)
+	r = tripOf(call("POST", rbase+"/requests/"+rid+"/accept", driver, nil, 200))
 	r = tripOf(call("POST", rbase+"/cancel", driver, map[string]any{"revision": r.Revision}, 200))
 	if r.Status != "cancelled" || r.Bookings[0].Status != "cancelled" || count(`SELECT COUNT(*) FROM rider_notifications WHERE rider_id=$1::uuid AND title='Your interstate trip was cancelled'`, rider) != 1 {
 		t.Fatalf("cancel %+v", r)
 	}
+	call("GET", "/rider/interstate/seats/"+rid, rider, nil, 200)
+	call("GET", "/rider/interstate/seats/"+rid, stranger, nil, 404)
 	w = httptest.NewRecorder()
 	router.ServeHTTP(w, httptest.NewRequest("GET", "/t/"+r.ShareCode, nil))
 	if !strings.Contains(w.Body.String(), "This trip was cancelled.") {
@@ -312,7 +372,49 @@ func TestInterstateTripsAgainstDatabase(t *testing.T) {
 
 	// Reminders go to the driver and booked riders once, about 12 hours out.
 	o := tripOf(call("POST", "/driver/interstate/trips", other, post, 201))
-	call("POST", "/driver/interstate/trips/"+o.ID+"/bookings", other, map[string]any{"name": "Amaka", "phone": "08031234567", "seats": 1}, 200)
+	// Withdrawal is owned by the requesting Rider and leaves capacity intact.
+	withdrawn := request(o.ID, chidi, 1)
+	call("DELETE", "/rider/interstate/requests/"+withdrawn, ngozi, nil, 404)
+	call("DELETE", "/rider/interstate/requests/"+withdrawn, chidi, nil, 200)
+	// Confirmed cancellation is owner-only, idempotent and returns capacity.
+	cancelID := request(o.ID, chidi, 1)
+	call("POST", "/driver/interstate/trips/"+o.ID+"/requests/"+cancelID+"/accept", other, nil, 200)
+	if count(`SELECT COUNT(*) FROM interstate_bookings WHERE id=$1::uuid AND accepted_at IS NOT NULL`, cancelID) != 1 {
+		t.Fatal("missing acceptance timestamp")
+	}
+	call("POST", "/rider/interstate/seats/"+cancelID+"/cancel", ngozi, nil, 404)
+	call("GET", "/rider/interstate/seats/"+cancelID, ngozi, nil, 404)
+	call("GET", "/rider/interstate/seats/"+cancelID+"/contact", ngozi, nil, 404)
+	exec(`UPDATE users SET phone_e164='+2348098765432' WHERE id=$1::uuid`, other)
+	call("GET", "/rider/interstate/seats/"+cancelID+"/contact", chidi, nil, 200)
+	call("POST", "/rider/interstate/seats/"+cancelID+"/cancel", chidi, map[string]any{"reason": "unsupported"}, 400)
+	call("POST", "/rider/interstate/seats/"+cancelID+"/cancel", chidi, map[string]any{"reason": "Plans changed"}, 200)
+	if count(`SELECT COUNT(*) FROM interstate_bookings WHERE id=$1::uuid AND cancellation_reason='Plans changed'`, cancelID) != 1 {
+		t.Fatal("cancellation reason not persisted")
+	}
+	call("GET", "/rider/interstate/seats/"+cancelID, chidi, nil, 200)
+	call("GET", "/rider/interstate/seats/"+cancelID+"/contact", chidi, nil, 404)
+	call("POST", "/rider/interstate/seats/"+cancelID+"/cancel", chidi, nil, 200)
+	if count(`SELECT COUNT(*) FROM rider_notifications WHERE rider_id=$1::uuid AND title='Your interstate seat was cancelled'`, chidi) != 1 {
+		t.Fatal("cancel notification missing or duplicated")
+	}
+	cancelledTrip := tripOf(call("GET", "/driver/interstate/trips/"+o.ID, other, nil, 200))
+	if cancelledTrip.SeatsBooked != 0 || cancelledTrip.SeatsLeft != 4 {
+		t.Fatal("cancelled seat still consumes capacity")
+	}
+
+	expired := request(o.ID, chidi, 1)
+	if _, e = expireInterstateRequests(ctx, pool, now.Add(3*time.Hour)); e != nil {
+		t.Fatal(e)
+	}
+	if count(`SELECT COUNT(*) FROM interstate_bookings WHERE id=$1::uuid AND status='expired'`, expired) != 1 {
+		t.Fatal("request did not expire")
+	}
+	call("POST", "/driver/interstate/trips/"+o.ID+"/requests/"+expired+"/accept", other, nil, 409)
+	oid := request(o.ID, rider, 1)
+	call("POST", "/driver/interstate/trips/"+o.ID+"/requests/"+oid+"/accept", other, nil, 200)
+	call("POST", "/rider/interstate/seats/"+oid+"/reconfirm", rider, nil, 409)
+
 	if e = RunInterstateJobsOnce(ctx, pool, now); e != nil {
 		t.Fatal(e)
 	}
@@ -328,8 +430,25 @@ func TestInterstateTripsAgainstDatabase(t *testing.T) {
 		count(`SELECT COUNT(*) FROM driver_notifications WHERE driver_id=$1::uuid AND title='Your interstate trip is coming up'`, other) != 1 {
 		t.Fatal("reminders")
 	}
+	clock = now.Add(2 * time.Hour)
+	call("POST", "/rider/interstate/seats/"+oid+"/reconfirm", stranger, nil, 404)
+	beforeResponse := tripOf(call("GET", "/driver/interstate/trips/"+o.ID, other, nil, 200))
+	call("POST", "/rider/interstate/seats/"+oid+"/reconfirm", rider, nil, 200)
+	call("POST", "/rider/interstate/seats/"+oid+"/reconfirm", rider, nil, 200)
+	afterResponse := tripOf(call("GET", "/driver/interstate/trips/"+o.ID, other, nil, 200))
+	if afterResponse.Revision != beforeResponse.Revision+1 || afterResponse.SeatsBooked != beforeResponse.SeatsBooked {
+		t.Fatal("attendance response changed capacity or replayed")
+	}
+	if count(`SELECT COUNT(*) FROM interstate_bookings WHERE id=$1::uuid AND reconfirmed_at IS NOT NULL AND status='confirmed'`, oid) != 1 {
+		t.Fatal("attendance response not persisted")
+	}
+	call("PATCH", "/driver/interstate/trips/"+o.ID, other, map[string]any{"departAt": now.Add(15 * time.Hour)}, 200)
+	if count(`SELECT COUNT(*) FROM interstate_bookings WHERE id=$1::uuid AND reconfirmed_at IS NULL AND status='confirmed'`, oid) != 1 {
+		t.Fatal("attendance response survived a departure change")
+	}
+	clock = now
 	// Never started: closed a day after departure, so the driver can post again.
-	if e = RunInterstateJobsOnce(ctx, pool, now.Add(13*time.Hour+25*time.Hour)); e != nil {
+	if e = RunInterstateJobsOnce(ctx, pool, now.Add(40*time.Hour)); e != nil {
 		t.Fatal(e)
 	}
 	if count(`SELECT COUNT(*) FROM interstate_trips WHERE id=$1::uuid AND status='cancelled'`, o.ID) != 1 {

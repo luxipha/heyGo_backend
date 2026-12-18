@@ -147,6 +147,68 @@ func TestRiderHomeOwnershipRecoveryAndAvailability(t *testing.T) {
 		}
 	}
 	exec(`INSERT INTO driver_assignments(trip_id,driver_id,attempt,status,expires_at,responded_at,trip_payload) VALUES($1::UUID,$2::UUID,1,'accepted',NOW()+INTERVAL '1 hour',NOW(),'{}')`, trip, driver)
+	// The rider badge must use the same eligibility value as Driver onboarding,
+	// including removal when identity approval is withdrawn.
+	exec(`SAVEPOINT rider_badge`)
+	exec(`UPDATE driver_vehicle_records SET approved_at=NOW()+INTERVAL '1 hour' WHERE driver_id=$1::uuid`, driver)
+	exec(`UPDATE driver_profiles SET admin_reviewed_at=NOW()+INTERVAL '1 hour' WHERE driver_id=$1::uuid`, driver)
+	for _, manualStatus := range []string{"approved", "pending"} {
+		exec(`UPDATE driver_profiles SET manual_verification_status=$2 WHERE driver_id=$1::uuid`, driver, manualStatus)
+		var eligible bool
+		if err := tx.QueryRow(ctx, `SELECT COALESCE(eligible_to_drive,FALSE) FROM driver_eligibility WHERE driver_id=$1::uuid`, driver).Scan(&eligible); err != nil {
+			t.Fatal(err)
+		}
+		if eligible != (manualStatus == "approved") {
+			t.Fatalf("badge fixture eligibility for %s: %t", manualStatus, eligible)
+		}
+		for _, status := range []string{"assigned", "accepted", "arrived", "started", "completed"} {
+			exec(`UPDATE trips SET status=$2 WHERE id=$1::uuid`, trip, status)
+			rec := call("/rider/trips/"+trip, rider, api.tripDetail, trip)
+			var payload struct {
+				Data struct {
+					Driver *struct {
+						Verified *bool `json:"verified"`
+					} `json:"driver"`
+				} `json:"data"`
+			}
+			if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &payload) != nil {
+				t.Fatalf("badge snapshot: %d %s", rec.Code, rec.Body.String())
+			}
+			if status == "assigned" {
+				if payload.Data.Driver != nil {
+					t.Fatal("driver disclosed before acceptance")
+				}
+			} else if payload.Data.Driver == nil || payload.Data.Driver.Verified == nil || *payload.Data.Driver.Verified != eligible {
+				t.Fatalf("badge diverges from Driver eligibility for %s/%s: %s", status, manualStatus, rec.Body.String())
+			}
+		}
+	}
+	exec(`ROLLBACK TO SAVEPOINT rider_badge`)
+	exec(`SAVEPOINT rider_name`)
+	exec(`UPDATE trips SET status='accepted' WHERE id=$1::uuid`, trip)
+	exec(`INSERT INTO driver_identity_profiles(driver_id,first_name,last_name) VALUES($1::uuid,'Ada','Okafor')`, driver)
+	for _, tc := range []struct{ name, identityStatus, display, want string }{
+		{"  Chosen Name  ", "approved", "Profile Name", "Chosen Name"},
+		{"  ", "approved", "Profile Name", "Ada Okafor"},
+		{"", "pending", " Profile Name ", "Profile Name"},
+		{"", "rejected", "Profile Name", "Profile Name"},
+		{"", "pending", "  ", ""},
+	} {
+		exec(`UPDATE drivers SET name=$2 WHERE id=$1::uuid`, driver, tc.name)
+		exec(`UPDATE driver_profiles SET manual_verification_status=$2,display_name=$3 WHERE driver_id=$1::uuid`, driver, tc.identityStatus, tc.display)
+		rec := call("/rider/trips/"+trip, rider, api.tripDetail, trip)
+		var payload struct {
+			Data struct {
+				Driver struct {
+					Name string `json:"name"`
+				} `json:"driver"`
+			} `json:"data"`
+		}
+		if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &payload) != nil || payload.Data.Driver.Name != tc.want {
+			t.Fatalf("driver name fallback %+v: %s", tc, rec.Body.String())
+		}
+	}
+	exec(`ROLLBACK TO SAVEPOINT rider_name`)
 	// Rider receives only the approved front photo of the accepted car.
 	store := newPrivacyMemoryStore()
 	api.files = store

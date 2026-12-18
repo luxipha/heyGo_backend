@@ -79,17 +79,17 @@ type Eligibility struct {
 	// PackagesStatus is the staff tick for packages on a car partner's
 	// application: none, pending, approved or rejected. Two-wheel partners only
 	// carry packages, so their normal approval covers it and this stays none.
-	PackagesStatus     string        `json:"packagesStatus"`
-	PackagesReason     string        `json:"packagesReason,omitempty"`
-	Requirements       []Requirement `json:"requirements"`
-	Completed          int           `json:"completed"`
-	Required           int           `json:"required"`
-	AdminStatus        string        `json:"adminStatus"`
+	PackagesStatus string        `json:"packagesStatus"`
+	PackagesReason string        `json:"packagesReason,omitempty"`
+	Requirements   []Requirement `json:"requirements"`
+	Completed      int           `json:"completed"`
+	Required       int           `json:"required"`
+	AdminStatus    string        `json:"adminStatus"`
 	// EligibleToDrive keeps its passenger meaning: an approved car. Motorbikes
 	// and bicycles carry packages only (EligibleToDeliver).
-	EligibleToDrive    bool          `json:"eligibleToDrive"`
-	EligibleToDeliver  bool          `json:"eligibleToDeliver"`
-	EligibleToGoOnline bool          `json:"eligibleToGoOnline"`
+	EligibleToDrive    bool `json:"eligibleToDrive"`
+	EligibleToDeliver  bool `json:"eligibleToDeliver"`
+	EligibleToGoOnline bool `json:"eligibleToGoOnline"`
 }
 
 func Read(ctx context.Context, pool interface {
@@ -100,7 +100,7 @@ func Read(ctx context.Context, pool interface {
 	var accountVerified bool
 	var manualVerification string
 	var inspection string
-	err := pool.QueryRow(ctx, `SELECT driver_vehicle_kind(u.id),COALESCE((SELECT lp.purpose FROM logistics_partner_profiles lp WHERE lp.driver_id=u.id),'rides'),COALESCE(p.packages_status,'none'),COALESCE(p.packages_reason,''),u.phone_verified_at IS NOT NULL OR u.email_verified,CASE WHEN COALESCE(p.manual_verification_status,'pending')='pending' AND NOT EXISTS(SELECT 1 FROM driver_identity_profiles ip WHERE ip.driver_id=u.id) THEN 'required' ELSE COALESCE(p.manual_verification_status,'required') END,COALESCE(p.admin_status,'pending'),
+	err := pool.QueryRow(ctx, `SELECT driver_vehicle_kind(u.id),COALESCE((SELECT lp.purpose FROM logistics_partner_profiles lp WHERE lp.driver_id=u.id),'rides'),COALESCE(p.packages_status,'none'),COALESCE(p.packages_reason,''),u.phone_verified_at IS NOT NULL OR u.email_verified,CASE WHEN COALESCE(p.manual_verification_status,'pending')='pending' AND NOT EXISTS(SELECT 1 FROM driver_identity_profiles ip WHERE ip.driver_id=u.id) THEN 'required' ELSE COALESCE(p.manual_verification_status,'required') END,CASE WHEN p.suspended THEN 'suspended' ELSE COALESCE(p.admin_status,'pending') END,
 		COALESCE((SELECT CASE WHEN i.vehicle_revision=COALESCE((SELECT v.inspection_revision FROM driver_vehicles v WHERE v.driver_id=u.id),0) THEN i.status ELSE 'required' END FROM driver_inspections i WHERE i.driver_id=u.id ORDER BY i.created_at DESC, i.id DESC LIMIT 1),'required')
 		FROM users u LEFT JOIN driver_profiles p ON p.driver_id=u.id WHERE u.id=$1::UUID AND 'driver'=ANY(u.roles)`, driverID).Scan(&result.VehicleType, &result.Purpose, &result.PackagesStatus, &result.PackagesReason, &accountVerified, &manualVerification, &result.AdminStatus, &inspection)
 	if err != nil {

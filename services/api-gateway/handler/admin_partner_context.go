@@ -15,6 +15,11 @@ func (a *adminAPI) partnerContext(ctx *gin.Context, rawID string) (gin.H, error)
 		return nil, err
 	}
 	links := gin.H{}
+	suspension, err := a.staffJSON(ctx, `SELECT jsonb_build_object('suspended',suspended,'reason',suspension_reason,'revision',suspension_revision,'updatedAt',suspension_updated_at,'approvalStatus',admin_status) FROM driver_profiles WHERE driver_id=$1`, id)
+	if err != nil {
+		return nil, err
+	}
+	links["suspension"] = suspension
 	links["supportDetailPermitted"] = adminHasPermission(ctx, permissionSupportRead)
 	links["safetyDetailPermitted"] = adminHasPermission(ctx, permissionSafetyRead)
 	performance, err := readDriverPerformance(ctx.Request.Context(), a.pool, rawID)
@@ -31,14 +36,14 @@ func (a *adminAPI) partnerContext(ctx *gin.Context, rawID string) (gin.H, error)
 			ORDER BY x.created_at DESC,x.id DESC),'[]'::JSONB) FROM (
 			SELECT c.id,c.trip_id,c.status,c.priority,c.topic_code,c.created_at FROM support_cases c
 			WHERE c.opened_by=$1 OR EXISTS(SELECT 1 FROM trips t WHERE t.id=c.trip_id AND t.assigned_driver_id=$1)
-			ORDER BY c.created_at DESC,c.id DESC LIMIT 20) x`,
+			ORDER BY c.created_at DESC,c.id DESC) x`,
 		"safetyIncidents": `SELECT COALESCE(jsonb_agg(jsonb_build_object('id',x.id,'caseId',x.case_id,'tripId',x.trip_id,
 			'status',x.status,'severity',x.severity,'destination','/admin/safety/incidents/'||x.id::TEXT)
 			ORDER BY x.created_at DESC,x.id DESC),'[]'::JSONB) FROM (
 			SELECT i.id,i.case_id,c.trip_id,i.status,i.severity,i.created_at FROM safety_incidents i
 			JOIN support_cases c ON c.id=i.case_id
 			WHERE c.opened_by=$1 OR EXISTS(SELECT 1 FROM trips t WHERE t.id=c.trip_id AND t.assigned_driver_id=$1)
-			ORDER BY i.created_at DESC,i.id DESC LIMIT 20) x`,
+			ORDER BY i.created_at DESC,i.id DESC) x`,
 	}
 	for key, query := range queries {
 		value, err := a.staffJSON(ctx, query, id)

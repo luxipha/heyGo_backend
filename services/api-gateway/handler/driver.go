@@ -112,7 +112,7 @@ func (a *driverAPI) profile(ctx *gin.Context) {
 		return
 	}
 	var name, photo, portraitKey, adminStatus, adminReason string
-	err := a.vehicleDB(ctx).QueryRow(ctx.Request.Context(), `SELECT COALESCE(NULLIF(BTRIM(CONCAT_WS(' ',ip.first_name,ip.last_name)),''),p.display_name),p.photo_url,COALESCE((SELECT d.storage_key FROM driver_documents d WHERE d.driver_id=p.driver_id AND d.type='driver_picture' AND d.status='approved' AND p.manual_verification_status='approved' ORDER BY d.submitted_at DESC,d.id DESC LIMIT 1),''),p.admin_status,p.admin_reason FROM driver_profiles p LEFT JOIN driver_identity_profiles ip ON ip.driver_id=p.driver_id WHERE p.driver_id=$1::UUID`, driverID(ctx)).Scan(&name, &photo, &portraitKey, &adminStatus, &adminReason)
+	err := a.vehicleDB(ctx).QueryRow(ctx.Request.Context(), `SELECT COALESCE(NULLIF(BTRIM(CONCAT_WS(' ',ip.first_name,ip.last_name)),''),p.display_name),p.photo_url,COALESCE((SELECT d.storage_key FROM driver_documents d WHERE d.driver_id=p.driver_id AND d.type='driver_picture' AND d.status='approved' AND p.manual_verification_status='approved' ORDER BY d.submitted_at DESC,d.id DESC LIMIT 1),''),CASE WHEN p.suspended THEN 'suspended' ELSE p.admin_status END,CASE WHEN p.suspended THEN p.suspension_reason ELSE p.admin_reason END FROM driver_profiles p LEFT JOIN driver_identity_profiles ip ON ip.driver_id=p.driver_id WHERE p.driver_id=$1::UUID`, driverID(ctx)).Scan(&name, &photo, &portraitKey, &adminStatus, &adminReason)
 	if err != nil {
 		driverError(ctx, http.StatusServiceUnavailable, "driver_profile_unavailable", "Driver profile is unavailable")
 		return

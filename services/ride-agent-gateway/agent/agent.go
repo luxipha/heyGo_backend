@@ -440,8 +440,18 @@ func (p GooglePlaces) ResolveSession(ctx context.Context, id, token string) (Pla
 		return Place{}, err
 	}
 	var result googlePlace
-	err = json.Unmarshal(raw, &result)
-	return result.public(), err
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return Place{}, err
+	}
+	if !placeID.MatchString(result.ID) {
+		return Place{}, errors.New("invalid Google place id")
+	}
+	// Google may canonicalize an autocomplete address reference in the details
+	// response. These details were fetched for the selected reference; retain
+	// that reference for the Agent, API and client selection identity checks.
+	place := result.public()
+	place.ID = id
+	return place, nil
 }
 
 // HTTPPlanner is a private planner adapter. Only a sanitized place query is

@@ -29,6 +29,8 @@ func registerAdminReviewRoutes(group *gin.RouterGroup, a *adminAPI) {
 	group.GET("/drivers/:driverID/logistics-profile", a.logisticsPartner)
 	group.GET("/drivers", a.listDrivers)
 	group.GET("/drivers/summary", a.partnerSummary)
+	group.GET("/drivers/:driverID/cash-earnings", a.partnerCashEarnings)
+	group.GET("/drivers/:driverID/contact", a.staffPartnerContact)
 	group.GET("/drivers/:driverID/vehicles", a.vehicles)
 	group.GET("/drivers/:driverID", withVehicleScope(a.pool, a.driverReview))
 	group.GET("/drivers/:driverID/verification-timeline", a.partnerTimeline)
@@ -52,6 +54,7 @@ func registerAdminReviewRoutes(group *gin.RouterGroup, a *adminAPI) {
 	group.GET("/drivers/:driverID/inspection/:inspectionID/report", withVehicleScope(a.pool, a.inspectionReport))
 	group.POST("/drivers/:driverID/inspection/:inspectionID/review", a.requireCSRF, withVehicleScope(a.pool, a.reviewInspection))
 	group.POST("/drivers/:driverID/approval", a.requireCSRF, withVehicleScope(a.pool, a.reviewDriver))
+	group.POST("/drivers/:driverID/suspension", a.requireCSRF, a.setPartnerSuspension)
 	group.POST("/drivers/:driverID/packages-review", a.requireCSRF, a.reviewPackages)
 }
 
@@ -87,7 +90,7 @@ func insertDriverEvent(ctx *gin.Context, tx pgx.Tx, driverID, kind string, data 
 	return messaging.AppendEventTx(ctx.Request.Context(), tx, driverID, uuid.NewString(), kind, raw)
 }
 func reviewFailure(ctx *gin.Context) {
-	driverError(ctx, http.StatusServiceUnavailable, "review_unavailable", "Review could not be saved")
+	driverError(ctx, http.StatusServiceUnavailable, "review_unavailable", "Partner request could not be completed")
 }
 func (a *adminAPI) listDrivers(ctx *gin.Context) {
 	a.listPartners(ctx)
@@ -101,7 +104,8 @@ func (a *adminAPI) driverReview(ctx *gin.Context) {
 	var name, phone, email, adminStatus, adminReason, manualStatus, manualReason, applicationNumber string
 	var manualVerifiedAt *time.Time
 	var vehicle json.RawMessage
-	err := a.vehicleDB(ctx).QueryRow(ctx.Request.Context(), `SELECT COALESCE(NULLIF((SELECT BTRIM(CONCAT_WS(' ',ip.first_name,ip.last_name)) FROM driver_identity_profiles ip WHERE ip.driver_id=p.driver_id),''),NULLIF(BTRIM(p.display_name),''),''),COALESCE(u.phone_e164,''),COALESCE(u.email,''),p.application_number,p.admin_status,p.admin_reason,p.manual_verification_status,p.manual_verification_reason,p.manual_verified_at,COALESCE((SELECT jsonb_build_object('vehicleId',v.id,'isActive',v.is_active,'approvalStatus',v.approval_status,'packageSlug',v.package_slug,'make',v.make,'model',v.model,'modelYear',v.model_year,'color',v.color,'plate',v.plate,'reviewStatus',v.review_status,'catalogueModelId',v.catalogue_model_id,'passengerSeats',v.passenger_seats,'workingAc',v.working_ac,'conditionNotes',v.condition_notes,'vin',v.vin,'findings',v.findings,'vehicleRevision',v.inspection_revision,'categoryIds',COALESCE((SELECT jsonb_agg(category_id) FROM driver_vehicle_categories WHERE driver_id=v.driver_id),'[]'::JSONB),'categoryNames',COALESCE((SELECT jsonb_agg(c.name ORDER BY c.name) FROM driver_vehicle_categories a JOIN ride_categories c ON c.id=a.category_id WHERE a.driver_id=v.driver_id),'[]'::JSONB)) FROM driver_vehicles v WHERE v.driver_id=p.driver_id),'{}'::JSONB) FROM driver_profiles p JOIN users u ON u.id=p.driver_id WHERE p.driver_id=$1::UUID`, id).Scan(&name, &phone, &email, &applicationNumber, &adminStatus, &adminReason, &manualStatus, &manualReason, &manualVerifiedAt, &vehicle)
+	var profileUpdated time.Time
+	err := a.vehicleDB(ctx).QueryRow(ctx.Request.Context(), `SELECT COALESCE(NULLIF((SELECT BTRIM(CONCAT_WS(' ',ip.first_name,ip.last_name)) FROM driver_identity_profiles ip WHERE ip.driver_id=p.driver_id),''),NULLIF(BTRIM(p.display_name),''),''),COALESCE(u.phone_e164,''),COALESCE(u.email,''),p.application_number,CASE WHEN p.suspended THEN 'suspended' ELSE p.admin_status END,p.admin_reason,p.manual_verification_status,p.manual_verification_reason,p.manual_verified_at,COALESCE((SELECT jsonb_build_object('vehicleId',v.id,'isActive',v.is_active,'approvalStatus',v.approval_status,'packageSlug',v.package_slug,'make',v.make,'model',v.model,'modelYear',v.model_year,'color',v.color,'plate',v.plate,'reviewStatus',v.review_status,'catalogueModelId',v.catalogue_model_id,'passengerSeats',v.passenger_seats,'workingAc',v.working_ac,'conditionNotes',v.condition_notes,'vin',v.vin,'findings',v.findings,'vehicleRevision',v.inspection_revision,'categoryIds',COALESCE((SELECT jsonb_agg(category_id) FROM driver_vehicle_categories WHERE driver_id=v.driver_id),'[]'::JSONB),'categoryNames',COALESCE((SELECT jsonb_agg(c.name ORDER BY c.name) FROM driver_vehicle_categories a JOIN ride_categories c ON c.id=a.category_id WHERE a.driver_id=v.driver_id),'[]'::JSONB)) FROM driver_vehicles v WHERE v.driver_id=p.driver_id),'{}'::JSONB),GREATEST(p.updated_at,COALESCE(p.suspension_updated_at,p.updated_at)) FROM driver_profiles p JOIN users u ON u.id=p.driver_id WHERE p.driver_id=$1::UUID`, id).Scan(&name, &phone, &email, &applicationNumber, &adminStatus, &adminReason, &manualStatus, &manualReason, &manualVerifiedAt, &vehicle, &profileUpdated)
 	if errors.Is(err, pgx.ErrNoRows) {
 		driverError(ctx, http.StatusNotFound, "driver_not_found", "Driver was not found")
 		return
@@ -162,7 +166,7 @@ func (a *adminAPI) driverReview(ctx *gin.Context) {
 		reviewFailure(ctx)
 		return
 	}
-	data := gin.H{"driverId": id, "displayName": name, "applicationNumber": applicationNumber, "appliedAt": appliedAt, "adminStatus": adminStatus, "adminReason": adminReason, "manualVerification": gin.H{"status": manualStatus, "reason": manualReason, "reviewedAt": manualVerifiedAt, "faceMatch": faceMatch}, "identity": identity, "vehicle": vehicle, "eligibility": eligibility, "documents": documents, "inspection": inspection}
+	data := gin.H{"driverId": id, "updatedAt": profileUpdated, "displayName": name, "applicationNumber": applicationNumber, "appliedAt": appliedAt, "adminStatus": adminStatus, "adminReason": adminReason, "manualVerification": gin.H{"status": manualStatus, "reason": manualReason, "reviewedAt": manualVerifiedAt, "faceMatch": faceMatch}, "identity": identity, "vehicle": vehicle, "eligibility": eligibility, "documents": documents, "inspection": inspection}
 	// The inspection photos and safety checks for this partner's vehicle type,
 	// so Admin never hard-codes the car list for a motorbike or bicycle.
 	data["inspectionRequirements"] = gin.H{"photoAngles": requiredPhotoAngles(eligibility.VehicleType), "safetyChecks": conditionChecksFor(eligibility.VehicleType)}

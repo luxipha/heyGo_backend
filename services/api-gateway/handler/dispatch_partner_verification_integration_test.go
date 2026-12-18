@@ -151,6 +151,14 @@ func TestDispatchPartnerVerification(t *testing.T) {
 		t.Fatalf("approved bicycle: drive=%v deliver=%v online=%v", state.EligibleToDrive, state.EligibleToDeliver, state.EligibleToGoOnline)
 	}
 	tick(bike, `{"status":"approved"}`, 409)
+	exec(`UPDATE driver_profiles SET suspended=TRUE WHERE driver_id=$1::uuid`, bike)
+	if state := read(bike); state.AdminStatus != "suspended" || state.EligibleToDeliver || state.EligibleToGoOnline || delivery(bike) {
+		t.Fatalf("suspension bypassed for bicycle: %+v", state)
+	}
+	exec(`UPDATE driver_profiles SET suspended=FALSE WHERE driver_id=$1::uuid`, bike)
+	if !delivery(bike) {
+		t.Fatal("reinstating changed bicycle approval")
+	}
 
 	// A motorbike needs its rider's card and papers before it can deliver.
 	approve(moto, "MOTO-1", "vehicle_license", "auto_insurance")

@@ -2,6 +2,7 @@ package repo
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"testing"
@@ -55,6 +56,12 @@ func TestDeliveryAcceptanceRejectsChangedProfileAfterOffer(t *testing.T) {
 	if err = pool.QueryRow(ctx, `SELECT logistics_trip_candidate($1::uuid,$2::uuid)`, owner, trip).Scan(&ready); err != nil || !ready {
 		t.Fatalf("initial candidate %v %v", ready, err)
 	}
+
+	exec(`UPDATE driver_profiles SET suspended=TRUE WHERE driver_id=$1::uuid`, owner)
+	if _, e := NewPostgresRepository(pool).UpdateWithDriver(ctx, trip, &pb.TripDriver{Id: owner}); !errors.Is(e, ErrOfferNotActive) {
+		t.Fatalf("queued offer accepted during suspension: %v", e)
+	}
+	exec(`UPDATE driver_profiles SET suspended=FALSE WHERE driver_id=$1::uuid`, owner)
 	// The partner narrows what they carry after the offer: the package no longer fits.
 	exec(`UPDATE logistics_partner_profiles SET version=2,sizes=ARRAY['envelope'] WHERE driver_id=$1::uuid`, owner)
 	if _, err = NewPostgresRepository(pool).UpdateWithDriver(ctx, trip, &pb.TripDriver{Id: owner}); err == nil {

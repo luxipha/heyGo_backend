@@ -159,4 +159,135 @@ func TestPartnerFiltersContextAndVerificationTimeline(t *testing.T) {
 	if fullTimeline.Code != http.StatusOK || !strings.Contains(fullTimeline.Body.String(), "driver.approval") || strings.Contains(fullTimeline.Body.String(), "PRIVATE_VALUE") {
 		t.Fatalf("audit timeline redaction: %d %s", fullTimeline.Code, fullTimeline.Body.String())
 	}
+	for _, provider := range []string{"osrm", "google", ""} {
+		if _, e := pool.Exec(ctx, `UPDATE ride_fares SET route=jsonb_build_object('provider',$2::text,'routes',jsonb_build_array(jsonb_build_object('geometry',jsonb_build_object('coordinates',jsonb_build_array(jsonb_build_array(3.4,6.5),jsonb_build_array(3.5,6.6)))))) WHERE id=$1::uuid`, fareID, provider); e != nil {
+			t.Fatal(e)
+		}
+		rec := httptest.NewRecorder()
+		gc, _ := gin.CreateTestContext(rec)
+		gc.Request = httptest.NewRequest("GET", "/", nil)
+		gc.Set("admin", adminIdentity{Role: "super_admin"})
+		links, e := api.staffTripLinks(gc, uuid.MustParse(tripID))
+		if e != nil {
+			t.Fatal(e)
+		}
+		raw, _ := json.Marshal(links["plannedRoute"])
+		if strings.Contains(string(raw), "[[") != (provider == "osrm") {
+			t.Fatalf("unsafe route projection for %s: %s", provider, raw)
+		}
+	}
+
+	// Cash collections count only confirmed direct receipts, net of collected debt.
+	if _, e := pool.Exec(ctx, `UPDATE trips SET status='completed',completed_at=NOW() WHERE id=$1::uuid`, tripID); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := pool.Exec(ctx, `INSERT INTO trip_settlements(trip_id,driver_id,rider_id,expected_amount_kobo,fare_amount_kobo,no_show_debt_kobo,ride_credit_kobo,status,resolved_at) VALUES($1::uuid,$2::uuid,$3::uuid,5100,5000,200,100,'confirmed',NOW())`, tripID, driverID, riderID); e != nil {
+		t.Fatal(e)
+	}
+	cashPath := "/admin/drivers/" + driverID + "/cash-earnings"
+	if r := call(cashPath, api.partnerCashEarnings, params, "compliance"); r.Code != 403 {
+		t.Fatalf("cash permission: %d", r.Code)
+	}
+	checkCash := func(want int64, pending, disputed, missing, provider int64) {
+		t.Helper()
+		r := call(cashPath, api.partnerCashEarnings, params, "super_admin")
+		var v struct {
+			Data struct {
+				Windows []struct {
+					Days      int
+					Collected int64 `json:"collectedFareKobo"`
+					Pending   int64 `json:"pendingTrips"`
+					Disputed  int64 `json:"disputedTrips"`
+					Missing   int64 `json:"unrecordedTrips"`
+					Provider  int64 `json:"providerTrips"`
+				}
+			}
+		}
+		if e := json.Unmarshal(r.Body.Bytes(), &v); e != nil || r.Code != 200 || len(v.Data.Windows) != 3 {
+			t.Fatalf("cash read: %d %s", r.Code, r.Body.String())
+		}
+		for _, w := range v.Data.Windows {
+			if w.Collected != want || w.Pending != pending || w.Disputed != disputed || w.Missing != missing || w.Provider != provider {
+				t.Fatalf("cash totals: %+v", w)
+			}
+		}
+	}
+	checkCash(4900, 0, 0, 0, 0)
+	if _, e := pool.Exec(ctx, `UPDATE trips SET completed_at=NOW()-INTERVAL '40 days' WHERE id=$1::uuid`, tripID); e != nil {
+		t.Fatal(e)
+	}
+	checkCash(4900, 0, 0, 0, 0) // A late confirmation belongs to the collection period.
+	if _, e := pool.Exec(ctx, `UPDATE trips SET completed_at=NOW() WHERE id=$1::uuid`, tripID); e != nil {
+		t.Fatal(e)
+	}
+	for _, state := range []string{"pending", "disputed"} {
+		if _, e := pool.Exec(ctx, `UPDATE trip_settlements SET status=$2,resolved_at=CASE WHEN $2='pending' THEN NULL ELSE NOW() END WHERE trip_id=$1::uuid`, tripID, state); e != nil {
+			t.Fatal(e)
+		}
+		if state == "pending" {
+			checkCash(0, 1, 0, 0, 0)
+		} else {
+			checkCash(0, 0, 1, 0, 0)
+		}
+	}
+	if _, e := pool.Exec(ctx, `UPDATE trip_settlements SET status='confirmed',resolved_at=NOW(),collection_method='monnify' WHERE trip_id=$1::uuid`, tripID); e != nil {
+		t.Fatal(e)
+	}
+	checkCash(0, 0, 0, 0, 1)
+	if _, e := pool.Exec(ctx, `DELETE FROM trip_settlements WHERE trip_id=$1::uuid`, tripID); e != nil {
+		t.Fatal(e)
+	}
+	checkCash(0, 0, 0, 1, 0)
+	if _, e := pool.Exec(ctx, `UPDATE trips SET status='assigned',completed_at=NULL WHERE id=$1::uuid`, tripID); e != nil {
+		t.Fatal(e)
+	}
+
+	// Suspension is independent of verification and is enforced even for older clients.
+	mutate := func(body, role string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		gc, _ := gin.CreateTestContext(rec)
+		gc.Request = httptest.NewRequest("POST", "/admin/drivers/"+driverID+"/suspension", strings.NewReader(body))
+		gc.Request.Header.Set("Content-Type", "application/json")
+		gc.Params = params
+		gc.Set("admin", adminIdentity{ID: staffID, Role: role})
+		api.setPartnerSuspension(gc)
+		return rec
+	}
+	if r := mutate(`{"suspended":true,"reason":"QA suspension","revision":0}`, "support"); r.Code != 403 {
+		t.Fatalf("read role suspension: %d", r.Code)
+	}
+	if r := mutate(`{"suspended":true,"reason":"QA suspension","revision":0}`, "super_admin"); r.Code != 200 {
+		t.Fatalf("suspend: %d %s", r.Code, r.Body.String())
+	}
+	var blocked, requested bool
+	var approval string
+	if e := pool.QueryRow(ctx, `SELECT p.suspended,p.admin_status,d.online_requested FROM driver_profiles p JOIN drivers d ON d.id=p.driver_id WHERE p.driver_id=$1::uuid`, driverID).Scan(&blocked, &approval, &requested); e != nil || !blocked || requested || approval != "pending" {
+		t.Fatalf("suspension must preserve review and go offline: %v %v %s %v", e, blocked, approval, requested)
+	}
+	if r := mutate(`{"suspended":false,"reason":"Stale request","revision":0}`, "super_admin"); r.Code != 409 {
+		t.Fatalf("stale revision: %d", r.Code)
+	}
+	filtered := call("/admin/drivers?status=suspended", api.listDrivers, nil, "super_admin")
+	if filtered.Code != 200 || !strings.Contains(filtered.Body.String(), driverID) {
+		t.Fatalf("suspended filter: %d %s", filtered.Code, filtered.Body.String())
+	}
+	// Queued dispatch cannot create an offer while suspended.
+	if _, e := pool.Exec(ctx, `INSERT INTO driver_assignments(trip_id,driver_id,status,offered_at,expires_at) VALUES($1::uuid,$2::uuid,'offered',NOW(),NOW()+INTERVAL '1 minute')`, tripID, driverID); e == nil || !strings.Contains(e.Error(), "Partner is suspended") {
+		t.Fatalf("suspension must reject offer through its guard: %v", e)
+	}
+
+	for _, q := range []string{`INSERT INTO scheduled_rides(driver_id) VALUES($1::uuid)`, `INSERT INTO delivery_jobs(claimed_driver_id) VALUES($1::uuid)`} {
+		if _, e := pool.Exec(ctx, q, driverID); e == nil || !strings.Contains(e.Error(), "Partner is suspended") {
+			t.Fatalf("scheduled work guard failed: %v", e)
+		}
+	}
+	if r := mutate(`{"suspended":false,"reason":"QA reinstatement","revision":1}`, "super_admin"); r.Code != 200 {
+		t.Fatalf("reinstate: %d %s", r.Code, r.Body.String())
+	}
+	if e := pool.QueryRow(ctx, `SELECT p.suspended,p.admin_status,d.online_requested FROM driver_profiles p JOIN drivers d ON d.id=p.driver_id WHERE p.driver_id=$1::uuid`, driverID).Scan(&blocked, &approval, &requested); e != nil || blocked || requested || approval != "pending" {
+		t.Fatalf("reinstatement changed eligibility or availability: %v", e)
+	}
+	// Remove generated audit and durable socket events before the existing fixture cleanup.
+	pool.Exec(ctx, `DELETE FROM admin_audit WHERE target_driver_id=$1::uuid AND action='driver.suspension.changed'`, driverID)
+
 }

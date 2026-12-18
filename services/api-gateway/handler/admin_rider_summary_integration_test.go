@@ -43,7 +43,8 @@ func TestRiderListAndSummaryUseSameFilters(t *testing.T) {
 	defer testPool.Close()
 	_, err = testPool.Exec(ctx, `CREATE TABLE users(id UUID PRIMARY KEY,roles TEXT[],active BOOLEAN,rider_trip_restricted BOOLEAN,created_at TIMESTAMPTZ,updated_at TIMESTAMPTZ);
  CREATE TABLE rider_profiles(rider_id UUID PRIMARY KEY,display_name TEXT);
- CREATE TABLE trips(id UUID PRIMARY KEY,rider_id UUID,status TEXT,market_code TEXT);
+ CREATE TABLE ride_fares(id UUID PRIMARY KEY,total_fare_minor NUMERIC);
+ CREATE TABLE trips(id UUID PRIMARY KEY,rider_id UUID,status TEXT,market_code TEXT,created_at TIMESTAMPTZ DEFAULT NOW(),ride_fare_id UUID);
  CREATE TABLE support_cases(id UUID PRIMARY KEY,opened_by UUID,audience TEXT,status TEXT);`)
 	if err != nil {
 		t.Fatal(err)
@@ -53,7 +54,7 @@ func TestRiderListAndSummaryUseSameFilters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = testPool.Exec(ctx, `INSERT INTO trips VALUES($1,$2,'completed','LAGOS')`, trip, rider)
+	_, err = testPool.Exec(ctx, `INSERT INTO trips(id,rider_id,status,market_code) VALUES($1,$2,'completed','LAGOS')`, trip, rider)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,6 +63,13 @@ func TestRiderListAndSummaryUseSameFilters(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err = testPool.Exec(ctx, `INSERT INTO rider_profiles VALUES($1,'Ada Okafor')`, rider); err != nil {
+		t.Fatal(err)
+	}
+	fare := uuid.NewString()
+	if _, err = testPool.Exec(ctx, `INSERT INTO ride_fares VALUES($1,480000)`, fare); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = testPool.Exec(ctx, `UPDATE trips SET ride_fare_id=$1 WHERE id=$2`, fare, trip); err != nil {
 		t.Fatal(err)
 	}
 	api := &adminAPI{pool: testPool}
@@ -102,6 +110,22 @@ func TestRiderListAndSummaryUseSameFilters(t *testing.T) {
 	var unnamed struct{ Data []staffRider }
 	if json.Unmarshal(missing.Body.Bytes(), &unnamed) != nil || len(unnamed.Data) != 1 || unnamed.Data[0].DisplayName != nil {
 		t.Fatalf("missing name must stay null: %s", missing.Body)
+	}
+
+	for _, role := range []string{"super_admin", "onboarding"} {
+		response := call("/admin/riders?status=unnamed", role, false)
+		var result struct{ Data []staffRider }
+		if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &result) != nil || len(result.Data) != 1 || result.Data[0].ID != other {
+			t.Fatalf("unnamed filter: %d %s", response.Code, response.Body)
+		}
+		if role == "onboarding" && (result.Data[0].TripCount != nil || result.Data[0].CancelledTrips != nil || result.Data[0].LastTripAt != nil || result.Data[0].CompletedFareKobo != nil) {
+			t.Fatal("trip metrics exposed without permission")
+		}
+	}
+	response := call("/admin/riders?q="+rider, "super_admin", false)
+	var metrics struct{ Data []staffRider }
+	if json.Unmarshal(response.Body.Bytes(), &metrics) != nil || len(metrics.Data) != 1 || metrics.Data[0].TripCount == nil || *metrics.Data[0].TripCount != 1 || metrics.Data[0].LastTripAt == nil || metrics.Data[0].CompletedFareKobo == nil || *metrics.Data[0].CompletedFareKobo != 480000 {
+		t.Fatalf("trip metrics: %s", response.Body)
 	}
 
 	// Ratings received from the assigned Partner, excluding Rider-to-Partner and unrelated actors.

@@ -92,7 +92,7 @@ func TestGoogleAutocompleteCoordinatesOnlyOnSelection(t *testing.T) {
 			w.Write([]byte(`{"suggestions":[{"placePrediction":{"placeId":"google-place","text":{"text":"Lekki, Lagos"},"structuredFormat":{"mainText":{"text":"Lekki"}}}}]}`))
 			return
 		}
-		if r.Method != "GET" || r.URL.Query().Get("sessionToken") != "session-token-12345" || r.Header.Get("X-Goog-FieldMask") != "id,displayName,formattedAddress,location" {
+		if r.Method != "GET" || r.URL.Query().Get("sessionToken") != "session-token-12345" || r.Header.Get("X-Goog-FieldMask") != "id,displayName,formattedAddress,location,addressComponents" {
 			t.Error("selection lost session token or place details fields")
 		}
 		w.Write([]byte(`{"id":"google-place","formattedAddress":"Lekki, Lagos","location":{"latitude":6.45,"longitude":3.4}}`))

@@ -111,7 +111,7 @@ func registerDeliveryRoutes(public *gin.Engine, authenticated *gin.RouterGroup, 
 		trackingOrigin = "https://heygo.ng"
 	}
 	s := &delivery.Service{TrackingOrigin: trackingOrigin, Pool: pool, Routes: geo.DatabaseRoutes{Pool: pool}, Files: files, Key: config.ResendSecretKey, SMS: sms}
-	registerDeliveryTrackingWeb(public, s)
+	registerDeliveryTrackingWeb(public, s, interstateShares{pool})
 	registerDeliveryWebVerification(public, s, config)
 
 	r := authenticated.Group("/rider/deliveries", gatewayauth.RequireRole("rider"))

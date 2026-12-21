@@ -242,7 +242,11 @@ func (a *tripChatAPI) send(ctx *gin.Context) {
 		return
 	}
 	if created {
-		payload, _ := json.Marshal(map[string]any{"tripId": tripID, "message": item})
+		audience := "rider"
+		if access.OtherID == access.DriverID {
+			audience = "driver"
+		}
+		payload, _ := json.Marshal(map[string]any{"tripId": tripID, "message": item, "audience": audience})
 		if _, err = messaging.AppendEventTx(ctx.Request.Context(), tx, access.OtherID, "trip-chat-message:"+item.ID, "trip.message.created", payload); err != nil {
 			driverError(ctx, http.StatusServiceUnavailable, "chat_unavailable", "Message could not be sent")
 			return

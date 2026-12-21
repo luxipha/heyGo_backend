@@ -56,7 +56,8 @@ type fcmMessage struct {
 		Title string `json:"title"`
 		Body  string `json:"body"`
 	} `json:"notification"`
-	Data map[string]string `json:"data"`
+	Data    map[string]string `json:"data"`
+	Android map[string]any    `json:"android,omitempty"`
 }
 
 var errFCMUnregistered = errors.New("fcm token is unregistered")
@@ -171,6 +172,9 @@ func (s *fcmSender) sendWithData(ctx context.Context, token, title, body string,
 		return err
 	}
 	message := fcmMessage{Token: token, Data: data}
+	if channel := data["notification_channel_id"]; channel == "heygo_driver_alerts_v1" || channel == "heygo_driver_vibrate_v1" || channel == "heygo_driver_silent_v1" {
+		message.Android = map[string]any{"priority": "high", "notification": map[string]any{"channel_id": channel}}
+	}
 	message.Notification.Title, message.Notification.Body = title, body
 	return s.post(ctx, accessToken, message)
 }

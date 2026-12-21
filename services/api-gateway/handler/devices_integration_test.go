@@ -74,6 +74,24 @@ func TestDriverDeviceRegistrationAndOwnerScopedRemoval(t *testing.T) {
 	if registration.Data.ID != deviceID {
 		t.Fatalf("registered ID=%q want %q", registration.Data.ID, deviceID)
 	}
+	for _, channel := range []string{"heygo_driver_vibrate_v1", "heygo_driver_silent_v1", "heygo_driver_alerts_v1", "unsupported"} {
+		req := httptest.NewRequest(http.MethodPost, "/devices", bytes.NewBufferString(`{"id":"`+deviceID+`","platform":"android","pushToken":"push-token-test","notificationChannelId":"`+channel+`"}`))
+		w := httptest.NewRecorder()
+		routerFor(ownerID).ServeHTTP(w, req)
+		want := 200
+		if channel == "unsupported" {
+			want = 400
+		}
+		if w.Code != want {
+			t.Fatalf("channel %s: %d %s", channel, w.Code, w.Body.String())
+		}
+		if want == 200 {
+			var saved string
+			if err = pool.QueryRow(ctx, `SELECT notification_channel_id FROM driver_devices WHERE id=$1::uuid`, deviceID).Scan(&saved); err != nil || saved != channel {
+				t.Fatalf("saved channel %q: %v", saved, err)
+			}
+		}
+	}
 
 	register := func(owner, device, push string, want int) *httptest.ResponseRecorder {
 		t.Helper()

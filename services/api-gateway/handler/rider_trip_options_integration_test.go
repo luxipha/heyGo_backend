@@ -114,12 +114,15 @@ func TestRiderTripOptionsAuthoritativeContracts(t *testing.T) {
 		who, body string
 		code      int
 	}{
-		{owner, `{"name":"Amina","phone":"08012345678"}`, 400},
+		{owner, `{"name":"Amina","phone":"080123"}`, 400},
+		{owner, `{"name":"Amina","phone":"08012345678"}`, 200},
 		{other, `{"name":"Amina","phone":"+2348012345678"}`, 409},
 		{owner, `{"name":" Amina ","phone":"+2348012345678"}`, 200},
 	} {
 		if w := call(tc.who, "PUT", guestPath, tc.body); w.Code != tc.code {
 			t.Fatal("guest update", w.Code, w.Body.String())
+		} else if tc.code == 200 && data(w)["guestPhone"] != "+2348012345678" {
+			t.Fatal("guest phone was not normalized", w.Body.String())
 		}
 	}
 	prefPath := "/rider/fares/" + fare + "/preferences"

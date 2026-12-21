@@ -80,7 +80,23 @@ func TestRiderNotificationsOwnershipPreferencesAndDeliveryRecovery(t *testing.T)
 	if got := call("GET", "/rider/notifications", driver, ""); got.Code != 403 {
 		t.Fatal(got.Body.String())
 	}
-	if got := call("GET", "/rider/notification-preferences", owner, ""); got.Code != 200 || !strings.Contains(got.Body.String(), `"promotions":false`) {
+	if got := call("GET", "/rider/notification-preferences", owner, ""); got.Code != 200 || !strings.Contains(got.Body.String(), `"promotions":true`) {
+		t.Fatal(got.Body.String())
+	}
+	// A partial first update inherits the enabled default; explicit opt-out survives later updates.
+	if got := call("PATCH", "/rider/notification-preferences", owner, `{"rideUpdates":true}`); got.Code != 200 {
+		t.Fatal(got.Body.String())
+	}
+	if got := call("GET", "/rider/notification-preferences", owner, ""); !strings.Contains(got.Body.String(), `"promotions":true`) {
+		t.Fatal(got.Body.String())
+	}
+	if got := call("PATCH", "/rider/notification-preferences", owner, `{"promotions":false}`); got.Code != 200 {
+		t.Fatal(got.Body.String())
+	}
+	if got := call("PATCH", "/rider/notification-preferences", owner, `{"accountAlerts":true}`); got.Code != 200 {
+		t.Fatal(got.Body.String())
+	}
+	if got := call("GET", "/rider/notification-preferences", owner, ""); !strings.Contains(got.Body.String(), `"promotions":false`) {
 		t.Fatal(got.Body.String())
 	}
 	register := func(token string) *httptest.ResponseRecorder {

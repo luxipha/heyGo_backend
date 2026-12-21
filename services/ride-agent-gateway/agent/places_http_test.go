@@ -15,7 +15,7 @@ func TestGooglePlaceDetailsDoesNotSendGETPayload(t *testing.T) {
 		if r.Method != "GET" || len(raw) != 0 {
 			t.Errorf("details must use a bodyless GET, got %s %q", r.Method, raw)
 		}
-		if r.Header.Get("X-Goog-FieldMask") != "id,displayName,formattedAddress,location" {
+		if r.Header.Get("X-Goog-FieldMask") != "id,displayName,formattedAddress,location,addressComponents" {
 			t.Error("unexpected billed fields")
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -35,7 +35,7 @@ func TestGooglePlaceDetailsPreservesDestinationNameAndCoordinates(t *testing.T) 
 	} {
 		t.Run(tc.want, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != "/places/computer-village" || r.Header.Get("X-Goog-FieldMask") != "id,displayName,formattedAddress,location" {
+				if r.URL.Path != "/places/computer-village" || r.Header.Get("X-Goog-FieldMask") != "id,displayName,formattedAddress,location,addressComponents" {
 					t.Error("details request must preserve place ID and request its display name")
 				}
 				w.Header().Set("Content-Type", "application/json")
@@ -87,5 +87,17 @@ func TestGoogleDetailsRejectInvalidReturnedReference(t *testing.T) {
 		if err == nil {
 			t.Fatalf("invalid provider reference %q accepted", id)
 		}
+	}
+}
+
+func TestGooglePlaceCarriesAdministrativeState(t *testing.T) {
+	var result googlePlace
+	raw := `{"id":"verified","formattedAddress":"Ojota, Lagos","location":{"latitude":6.5,"longitude":3.4},"addressComponents":[{"longText":"Lagos","types":["administrative_area_level_1"]},{"shortText":"NG","types":["country"]}]}`
+	if err := json.Unmarshal([]byte(raw), &result); err != nil {
+		t.Fatal(err)
+	}
+	place := result.public()
+	if place.State != "Lagos" || place.CountryCode != "ng" {
+		t.Fatalf("state metadata missing: %+v", place)
 	}
 }

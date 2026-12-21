@@ -18,7 +18,7 @@ func claimRiderPushDelivery(ctx context.Context, pool *pgxpool.Pool) (*pendingPu
 	}
 	defer tx.Rollback(ctx)
 	// Disabling preferences/devices also suppresses queued work before any send.
-	_, err = tx.Exec(ctx, `UPDATE rider_notification_push_deliveries j SET status='dead',lease_until=NULL,last_error='delivery_disabled' FROM rider_devices d JOIN users u ON u.id=d.rider_id JOIN user_sessions session ON session.id=d.session_id LEFT JOIN rider_notification_preferences p ON p.rider_id=d.rider_id,rider_notifications n WHERE j.device_id=d.id AND j.notification_id=n.id AND (j.status='pending' OR (j.status='processing' AND j.lease_until<NOW())) AND (NOT d.enabled OR session.revoked_at IS NOT NULL OR session.refresh_expires_at<=NOW() OR NOT u.active OR NOT u.roles @> ARRAY['rider'] OR d.rider_id<>n.rider_id OR NOT CASE n.type WHEN 'ride_updates' THEN COALESCE(p.ride_updates,TRUE) WHEN 'account_alerts' THEN COALESCE(p.account_alerts,TRUE) ELSE COALESCE(p.promotions,FALSE) END)`)
+	_, err = tx.Exec(ctx, `UPDATE rider_notification_push_deliveries j SET status='dead',lease_until=NULL,last_error='delivery_disabled' FROM rider_devices d JOIN users u ON u.id=d.rider_id JOIN user_sessions session ON session.id=d.session_id LEFT JOIN rider_notification_preferences p ON p.rider_id=d.rider_id,rider_notifications n WHERE j.device_id=d.id AND j.notification_id=n.id AND (j.status='pending' OR (j.status='processing' AND j.lease_until<NOW())) AND (NOT d.enabled OR session.revoked_at IS NOT NULL OR session.refresh_expires_at<=NOW() OR NOT u.active OR NOT u.roles @> ARRAY['rider'] OR d.rider_id<>n.rider_id OR NOT CASE n.type WHEN 'ride_updates' THEN COALESCE(p.ride_updates,TRUE) WHEN 'account_alerts' THEN COALESCE(p.account_alerts,TRUE) ELSE COALESCE(p.promotions,TRUE) END)`)
 	if err != nil {
 		return nil, err
 	}
@@ -41,7 +41,7 @@ func claimRiderPushDelivery(ctx context.Context, pool *pgxpool.Pool) (*pendingPu
 }
 func riderPushStillAllowed(ctx context.Context, pool *pgxpool.Pool, j pendingPushDelivery) bool {
 	var ok bool
-	err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM rider_notification_push_deliveries j JOIN rider_devices d ON d.id=j.device_id JOIN users u ON u.id=d.rider_id JOIN user_sessions session ON session.id=d.session_id JOIN rider_notifications n ON n.id=j.notification_id LEFT JOIN rider_notification_preferences p ON p.rider_id=d.rider_id WHERE j.id=$1 AND j.status='processing' AND j.attempts=$2 AND d.enabled AND session.revoked_at IS NULL AND session.refresh_expires_at>NOW() AND d.push_token=$3 AND u.active AND u.roles @> ARRAY['rider'] AND d.rider_id=n.rider_id AND CASE n.type WHEN 'ride_updates' THEN COALESCE(p.ride_updates,TRUE) WHEN 'account_alerts' THEN COALESCE(p.account_alerts,TRUE) ELSE COALESCE(p.promotions,FALSE) END)`, j.ID, j.Attempts, j.Token).Scan(&ok)
+	err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM rider_notification_push_deliveries j JOIN rider_devices d ON d.id=j.device_id JOIN users u ON u.id=d.rider_id JOIN user_sessions session ON session.id=d.session_id JOIN rider_notifications n ON n.id=j.notification_id LEFT JOIN rider_notification_preferences p ON p.rider_id=d.rider_id WHERE j.id=$1 AND j.status='processing' AND j.attempts=$2 AND d.enabled AND session.revoked_at IS NULL AND session.refresh_expires_at>NOW() AND d.push_token=$3 AND u.active AND u.roles @> ARRAY['rider'] AND d.rider_id=n.rider_id AND CASE n.type WHEN 'ride_updates' THEN COALESCE(p.ride_updates,TRUE) WHEN 'account_alerts' THEN COALESCE(p.account_alerts,TRUE) ELSE COALESCE(p.promotions,TRUE) END)`, j.ID, j.Attempts, j.Token).Scan(&ok)
 	return err == nil && ok
 }
 func finishRiderPushDelivery(ctx context.Context, pool *pgxpool.Pool, j pendingPushDelivery, sendErr error) {
@@ -105,7 +105,11 @@ func sendClaimedPush(ctx context.Context, pool *pgxpool.Pool, s *fcmSender, j pe
 		if !driverPushStillAllowed(ctx, pool, j) {
 			return nil
 		}
-		return s.send(ctx, j.Token, j.Title, j.Body, j.NotificationID, j.Type)
+		var channel string
+		if err := pool.QueryRow(ctx, `SELECT notification_channel_id FROM driver_devices WHERE id=$1::uuid AND revoked_at IS NULL`, j.DeviceID).Scan(&channel); err != nil {
+			return err
+		}
+		return s.sendWithData(ctx, j.Token, j.Title, j.Body, map[string]string{"notification_id": j.NotificationID, "notification_type": j.Type, "audience": "driver", "notification_channel_id": channel})
 	}
 	if !riderPushStillAllowed(ctx, pool, j) {
 		_, err := pool.Exec(ctx, `UPDATE rider_notification_push_deliveries SET status='pending',lease_until=NULL,next_attempt_at=NOW()+INTERVAL '2 seconds',last_error='registration_or_preference_changed' WHERE id=$1 AND attempts=$2 AND status='processing'`, j.ID, j.Attempts)

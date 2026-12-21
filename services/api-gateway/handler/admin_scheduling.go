@@ -6,6 +6,9 @@ func validSchedulePolicy(p schedulePolicy) bool {
 	if p.FreeCancellation < p.Dispatch || p.FreeCancellation > p.MinAdvance || p.PickupWindow < 0 || p.PickupWindow > 30 || p.RiderReminder < 5 || p.RiderReminder > 1440 {
 		return false
 	}
+	if i := p.Interstate; i != nil && (i.MinNotice < 60 || i.MinNotice > 10080 || i.RequestAnswer < 15 || i.RequestAnswer > 1440 || i.RequestConfirm < 15 || i.RequestConfirm > 1440) {
+		return false
+	}
 	return p.Version > 0 && p.MinAdvance >= 60 && p.MinAdvance <= 10080 && p.MaxAdvance >= p.MinAdvance && p.MaxAdvance <= 43200 && p.Dispatch >= 10 && p.Dispatch <= 60 && p.Readiness >= 15 && p.Readiness > p.Dispatch && p.Readiness <= 120 && p.Readiness < p.MinAdvance && len(p.Markets) <= 100 && len(p.Categories) <= 100 && (!p.Enabled || len(p.Markets) > 0 && len(p.Categories) > 0)
 }
 func (a *adminAPI) getSchedulePolicy(c *gin.Context) {
@@ -56,13 +59,16 @@ func (a *adminAPI) saveSchedulePolicy(c *gin.Context) {
 			return
 		}
 	}
+	if p.Interstate == nil {
+		p.Interstate = old.Interstate
+	}
 	if p.Markets == nil {
 		p.Markets = []string{}
 	}
 	if p.Categories == nil {
 		p.Categories = []string{}
 	}
-	e = tx.QueryRow(ctx, `INSERT INTO scheduled_ride_policies(enabled,market_codes,category_slugs,min_advance_minutes,max_advance_minutes,dispatch_minutes,readiness_minutes,created_by,free_cancellation_minutes,pickup_window_minutes,rider_reminder_minutes)VALUES($1,$2,$3,$4,$5,$6,$7,$8::uuid,$9,$10,$11)RETURNING version`, p.Enabled, p.Markets, p.Categories, p.MinAdvance, p.MaxAdvance, p.Dispatch, p.Readiness, currentAdmin(c).ID, p.FreeCancellation, p.PickupWindow, p.RiderReminder).Scan(&p.Version)
+	e = tx.QueryRow(ctx, `INSERT INTO scheduled_ride_policies(enabled,market_codes,category_slugs,min_advance_minutes,max_advance_minutes,dispatch_minutes,readiness_minutes,created_by,free_cancellation_minutes,pickup_window_minutes,rider_reminder_minutes,interstate_enabled,interstate_min_notice_minutes,interstate_request_answer_minutes,interstate_request_confirm_minutes)VALUES($1,$2,$3,$4,$5,$6,$7,$8::uuid,$9,$10,$11,$12,$13,$14,$15)RETURNING version`, p.Enabled, p.Markets, p.Categories, p.MinAdvance, p.MaxAdvance, p.Dispatch, p.Readiness, currentAdmin(c).ID, p.FreeCancellation, p.PickupWindow, p.RiderReminder, p.Interstate.Enabled, p.Interstate.MinNotice, p.Interstate.RequestAnswer, p.Interstate.RequestConfirm).Scan(&p.Version)
 	if e == nil {
 		e = adminAudit(c, tx, "scheduling.policy.created", "", p)
 	}

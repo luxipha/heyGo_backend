@@ -35,6 +35,10 @@ var osmReference = regexp.MustCompile(`^osm_([NWR])_([1-9][0-9]{0,18})$`)
 var nominatimHTTP = &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 type nominatimResult struct {
+	Details struct {
+		State       string `json:"state"`
+		CountryCode string `json:"country_code"`
+	} `json:"address"`
 	Type      string `json:"osm_type"`
 	ID        int64  `json:"osm_id"`
 	Latitude  string `json:"lat"`
@@ -58,7 +62,7 @@ func (r nominatimResult) place() (Place, bool) {
 	if name == "" || len(name) > 256 || len(r.Address) > 1024 {
 		return Place{}, false
 	}
-	return Place{ID: fmt.Sprintf("osm_%s_%d", kind, r.ID), Name: name, Address: r.Address, Location: location, Provider: "nominatim"}, true
+	return Place{ID: fmt.Sprintf("osm_%s_%d", kind, r.ID), Name: name, Address: r.Address, Location: location, Provider: "nominatim", State: r.Details.State, CountryCode: r.Details.CountryCode}, true
 }
 
 func (p NominatimPlaces) cacheKey(operation string, values url.Values) string {

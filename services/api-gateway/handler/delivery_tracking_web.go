@@ -25,7 +25,10 @@ type deliveryStatusTracker interface {
 	Track(context.Context, string) (map[string]any, error)
 }
 
-func registerDeliveryTrackingWeb(public *gin.Engine, s deliveryStatusTracker) {
+// shares, when given, serves interstate share codes (6–8 characters) on the
+// same /t/{code} route; delivery tracking codes are 12 or 15.
+func registerDeliveryTrackingWeb(public *gin.Engine, s deliveryStatusTracker, shares ...interstateShareFinder) {
+
 	limiter := httpmiddleware.NewRateLimiter(10, time.Minute)
 	guard := func(c *gin.Context) { c.Header("Cache-Control", "no-store"); limiter.Middleware(c) }
 	public.GET("/delivery-tracking", guard, func(c *gin.Context) {
@@ -44,7 +47,13 @@ func registerDeliveryTrackingWeb(public *gin.Engine, s deliveryStatusTracker) {
 			c.Status(404)
 			return
 		}
-		data, err := deliveryWebFiles.ReadFile("delivery_web/" + name)
+		var data []byte
+		var err error
+		if strings.HasPrefix(name, "interstate/") {
+			data, err = interstateWebFiles.ReadFile("interstate_web/assets/" + strings.TrimPrefix(name, "interstate/"))
+		} else {
+			data, err = deliveryWebFiles.ReadFile("delivery_web/" + name)
+		}
 		if err != nil || name == "page.html" {
 			c.Status(404)
 			return
@@ -63,6 +72,10 @@ func registerDeliveryTrackingWeb(public *gin.Engine, s deliveryStatusTracker) {
 		c.Header("X-Robots-Tag", "noindex, nofollow")
 		c.Header("X-Content-Type-Options", "nosniff")
 		c.Header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' https://tile.openstreetmap.org; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+		if code := c.Param("trackingCode"); len(shares) > 0 && shares[0] != nil && isInterstateShareCode(code) {
+			renderInterstateShare(c, shares[0], code)
+			return
+		}
 		value, err := s.Track(c.Request.Context(), c.Param("trackingCode"))
 		status := 200
 		message := "Verify your recipient phone to see your delivery."

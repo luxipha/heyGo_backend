@@ -5,19 +5,17 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/luxipha/heyGo_backend/shared/contracts"
-	"regexp"
 	"strings"
 	"unicode"
 )
-
-var guestPhonePattern = regexp.MustCompile(`^\+[1-9][0-9]{6,14}$`)
 
 func normalizeGuestPassenger(name, phone string) (string, string, bool) {
 	name, phone = strings.TrimSpace(name), strings.TrimSpace(phone)
 	if name == "" && phone == "" {
 		return name, phone, true
 	}
-	return name, phone, name != "" && len([]rune(name)) <= 100 && !strings.ContainsFunc(name, unicode.IsControl) && guestPhonePattern.MatchString(phone)
+	phone, validPhone := normalizePhone(phone)
+	return name, phone, name != "" && len([]rune(name)) <= 100 && !strings.ContainsFunc(name, unicode.IsControl) && validPhone
 }
 func setFareGuestPassenger(pool *pgxpool.Pool) gin.HandlerFunc {
 	return func(c *gin.Context) {
@@ -27,12 +25,12 @@ func setFareGuestPassenger(pool *pgxpool.Pool) gin.HandlerFunc {
 		}
 		id, e := uuid.Parse(c.Param("fareID"))
 		if e != nil || c.ShouldBindJSON(&b) != nil {
-			driverError(c, 400, "invalid_guest", "Guest name and international phone number are required")
+			driverError(c, 400, "invalid_guest", "Passenger name and phone number are required")
 			return
 		}
 		name, phone, ok := normalizeGuestPassenger(b.Name, b.Phone)
 		if !ok {
-			driverError(c, 400, "invalid_guest", "Enter a name of at most 100 characters and an international phone number, for example +2348012345678")
+			driverError(c, 400, "invalid_guest", "Enter a name of at most 100 characters and a valid phone number, for example 08012345678")
 			return
 		}
 		if pool == nil {

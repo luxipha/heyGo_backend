@@ -24,6 +24,25 @@ func riderNotificationForEvent(kind string, raw json.RawMessage) *InboxNotificat
 		id, _ = t["id"].(string)
 	}
 	target, category, title := "trip", "ride_updates", "Ride updated"
+	if kind == "delivery.updated" {
+		deliveryID, _ := p["deliveryId"].(string)
+		if uuid.Validate(deliveryID) != nil {
+			return nil
+		}
+		stage, _ := p["stage"].(string)
+		titles := map[string]string{"searching": "Finding your delivery driver", "scheduled": "Delivery scheduled", "assigned": "Delivery driver assigned", "collected": "Package picked up", "delivered": "Package delivered", "returning": "Package returning", "returned": "Package returned", "cancelled": "Delivery cancelled", "expired": "Delivery expired", "awaiting_payment": "Delivery payment required"}
+		heading, ok := titles[stage]
+		// Arrival changes the trip status while the custody stage remains
+		// searching until collection. Do not announce another driver search.
+		if action, _ := p["action"].(string); action == "arrive" && stage == "searching" {
+			heading, ok = "Rider arrived", true
+		}
+		if !ok {
+			return nil
+		}
+		data, _ := json.Marshal(map[string]any{"version": 1, "target": map[string]string{"kind": "delivery", "id": deliveryID}})
+		return &InboxNotification{Type: "ride_updates", Title: heading, Message: "Open your delivery for the latest status.", Data: data}
+	}
 	if strings.HasPrefix(kind, "interstate.event.") {
 		// Interstate beta: the API composes the words; the target is the booking.
 		if p["audience"] != "rider" {
@@ -126,6 +145,10 @@ func (s *EventStore) createRiderNotificationTx(ctx context.Context, tx pgx.Tx, r
 		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM interstate_bookings b JOIN users u ON u.phone_e164=b.phone_e164 WHERE b.id=$1::uuid AND u.id=$2::uuid AND u.phone_verified_at IS NOT NULL)`, hint.Target.ID, recipient).Scan(&owned); err != nil {
 			return err
 		}
+	} else if hint.Target.Kind == "delivery" {
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM trips t JOIN delivery_jobs j ON j.trip_id=t.id WHERE t.id=$1::uuid AND t.rider_id=$2::uuid)`, hint.Target.ID, recipient).Scan(&owned); err != nil {
+			return err
+		}
 	} else if hint.Target.Kind == "scheduled_ride" {
 		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM scheduled_rides WHERE id=$1::uuid AND rider_id=$2::uuid)`, hint.Target.ID, recipient).Scan(&owned); err != nil {
 			return err
@@ -147,7 +170,7 @@ func (s *EventStore) createRiderNotificationTx(ctx context.Context, tx pgx.Tx, r
 	if _, err = appendUserEventTx(ctx, tx, recipient, source+":rider.notification.created", "rider.notification.created", eventData); err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO rider_notification_push_deliveries(notification_id,device_id) SELECT $1::BIGINT,d.id FROM rider_devices d JOIN user_sessions session ON session.id=d.session_id LEFT JOIN rider_notification_preferences p ON p.rider_id=d.rider_id WHERE d.rider_id=$2::UUID AND d.enabled AND session.revoked_at IS NULL AND session.refresh_expires_at>NOW() AND CASE $3 WHEN 'ride_updates' THEN COALESCE(p.ride_updates,TRUE) WHEN 'account_alerts' THEN COALESCE(p.account_alerts,TRUE) ELSE COALESCE(p.promotions,FALSE) END ON CONFLICT DO NOTHING`, id, recipient, n.Type)
+	_, err = tx.Exec(ctx, `INSERT INTO rider_notification_push_deliveries(notification_id,device_id) SELECT $1::BIGINT,d.id FROM rider_devices d JOIN user_sessions session ON session.id=d.session_id LEFT JOIN rider_notification_preferences p ON p.rider_id=d.rider_id WHERE d.rider_id=$2::UUID AND d.enabled AND session.revoked_at IS NULL AND session.refresh_expires_at>NOW() AND CASE $3 WHEN 'ride_updates' THEN COALESCE(p.ride_updates,TRUE) WHEN 'account_alerts' THEN COALESCE(p.account_alerts,TRUE) ELSE COALESCE(p.promotions,TRUE) END ON CONFLICT DO NOTHING`, id, recipient, n.Type)
 	return err
 }
 
@@ -177,6 +200,6 @@ func AppendRiderBroadcastTx(ctx context.Context, tx pgx.Tx, recipient, broadcast
 	if _, err = appendUserEventTx(ctx, tx, recipient, source+":rider.notification.created", "rider.notification.created", eventData); err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO rider_notification_push_deliveries(notification_id,device_id) SELECT $1::BIGINT,d.id FROM rider_devices d JOIN user_sessions session ON session.id=d.session_id LEFT JOIN rider_notification_preferences p ON p.rider_id=d.rider_id WHERE d.rider_id=$2::UUID AND d.enabled AND session.revoked_at IS NULL AND session.refresh_expires_at>NOW() AND CASE $3 WHEN 'ride_updates' THEN COALESCE(p.ride_updates,TRUE) WHEN 'account_alerts' THEN COALESCE(p.account_alerts,TRUE) ELSE COALESCE(p.promotions,FALSE) END ON CONFLICT DO NOTHING`, id, recipient, n.Type)
+	_, err = tx.Exec(ctx, `INSERT INTO rider_notification_push_deliveries(notification_id,device_id) SELECT $1::BIGINT,d.id FROM rider_devices d JOIN user_sessions session ON session.id=d.session_id LEFT JOIN rider_notification_preferences p ON p.rider_id=d.rider_id WHERE d.rider_id=$2::UUID AND d.enabled AND session.revoked_at IS NULL AND session.refresh_expires_at>NOW() AND CASE $3 WHEN 'ride_updates' THEN COALESCE(p.ride_updates,TRUE) WHEN 'account_alerts' THEN COALESCE(p.account_alerts,TRUE) ELSE COALESCE(p.promotions,TRUE) END ON CONFLICT DO NOTHING`, id, recipient, n.Type)
 	return err
 }

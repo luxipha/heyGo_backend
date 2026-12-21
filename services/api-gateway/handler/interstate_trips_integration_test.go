@@ -223,6 +223,56 @@ func TestInterstateTripsAgainstDatabase(t *testing.T) {
 	if strings.Contains(history, "lagos-gate") {
 		t.Fatal("another driver's places leaked")
 	}
+	shared := string(call("GET", "/rider/interstate/shared/"+strings.ToLower(v.ShareCode), rider, nil, 200))
+	if !strings.Contains(shared, v.ID) || !strings.Contains(shared, "Toyota Sienna") || strings.Contains(shared, "phone") || strings.Contains(shared, "bookings") {
+		t.Fatalf("unsafe shared trip: %s", shared)
+	}
+	call("GET", "/rider/interstate/shared/"+v.ShareCode, driver, nil, 403)
+	call("GET", "/rider/interstate/shared/NOPE22", rider, nil, 404)
+
+	// Verified-phone handoff saves intent without enrolling or reserving a seat.
+	call("POST", "/t/"+v.ShareCode, "", map[string]any{"seats": 2}, 401)
+	call("POST", "/t/"+v.ShareCode, stranger, map[string]any{"seats": 2}, 403)
+	call("POST", "/t/"+v.ShareCode, rider, map[string]any{"seats": 7}, 400)
+	call("POST", "/t/"+v.ShareCode, rider, map[string]any{"seats": 5}, 409)
+	var saved struct {
+		Data struct {
+			ID, Code string
+			Seats    int
+		}
+	}
+	_ = json.Unmarshal(call("POST", "/t/"+strings.ToLower(v.ShareCode), rider, map[string]any{"seats": 2}, 200), &saved)
+	firstIntent := saved.Data.ID
+	if firstIntent == "" || saved.Data.Code != v.ShareCode || saved.Data.Seats != 2 || count(`SELECT COUNT(*) FROM interstate_bookings WHERE trip_id=$1::uuid`, v.ID) != 0 {
+		t.Fatal("handoff reserved seats or lost context")
+	}
+	pendingSelection := string(call("GET", "/rider/interstate/link-intent", rider, nil, 200))
+	if !strings.Contains(pendingSelection, firstIntent) || strings.Contains(pendingSelection, riderPhone) {
+		t.Fatalf("invalid pending intent %s", pendingSelection)
+	}
+	if strings.Contains(string(call("GET", "/rider/interstate/link-intent", ngozi, nil, 200)), firstIntent) {
+		t.Fatal("another phone sees the selection")
+	}
+	_ = json.Unmarshal(call("POST", "/t/"+v.ShareCode, rider, map[string]any{"seats": 3}, 200), &saved)
+	call("DELETE", "/rider/interstate/link-intent/"+firstIntent, rider, nil, 200)
+	call("DELETE", "/rider/interstate/link-intent/"+saved.Data.ID, ngozi, nil, 200)
+	if !strings.Contains(string(call("GET", "/rider/interstate/link-intent", rider, nil, 200)), saved.Data.ID) {
+		t.Fatal("old or foreign acknowledgment deleted new selection")
+	}
+	exec(`UPDATE users SET phone_e164='+2348039876543' WHERE id=$1::uuid`, rider)
+	if strings.Contains(string(call("GET", "/rider/interstate/link-intent", rider, nil, 200)), saved.Data.ID) {
+		t.Fatal("selection followed a changed phone")
+	}
+	exec(`UPDATE users SET phone_e164=$2 WHERE id=$1::uuid`, rider, riderPhone)
+	clock = now.Add(8 * 24 * time.Hour)
+	if strings.Contains(string(call("GET", "/rider/interstate/link-intent", rider, nil, 200)), saved.Data.ID) {
+		t.Fatal("expired selection restored")
+	}
+	clock = now
+	call("DELETE", "/rider/interstate/link-intent/"+saved.Data.ID, rider, nil, 200)
+	if strings.Contains(string(call("GET", "/rider/interstate/link-intent", rider, nil, 200)), saved.Data.ID) {
+		t.Fatal("selection was not acknowledged")
+	}
 	base := "/driver/interstate/trips/" + v.ID
 	call("POST", base+"/bookings", driver, map[string]any{"name": "Manual", "phone": "08031234567", "seats": 1}, 410)
 	request := func(tripID, owner string, n int) string {
@@ -318,7 +368,8 @@ func TestInterstateTripsAgainstDatabase(t *testing.T) {
 	if errCode(call("POST", base+"/start", driver, nil, 409)) != "interstate_not_trip_day" {
 		t.Fatal("started before the day")
 	}
-	clock = v.DepartAt.Add(-30 * time.Minute)
+	// At departure is always on the trip day, including departures just after midnight.
+	clock = v.DepartAt
 	v = tripOf(call("POST", base+"/boarding", driver, map[string]any{"bookingId": amaka, "boarded": true}, 200))
 	if v.BoardedSeats != 2 {
 		t.Fatal("boarding")
@@ -362,6 +413,7 @@ func TestInterstateTripsAgainstDatabase(t *testing.T) {
 	if r.Status != "cancelled" || r.Bookings[0].Status != "cancelled" || count(`SELECT COUNT(*) FROM rider_notifications WHERE rider_id=$1::uuid AND title='Your interstate trip was cancelled'`, rider) != 1 {
 		t.Fatalf("cancel %+v", r)
 	}
+	call("GET", "/rider/interstate/shared/"+r.ShareCode, rider, nil, 404)
 	call("GET", "/rider/interstate/seats/"+rid, rider, nil, 200)
 	call("GET", "/rider/interstate/seats/"+rid, stranger, nil, 404)
 	w = httptest.NewRecorder()
@@ -376,6 +428,9 @@ func TestInterstateTripsAgainstDatabase(t *testing.T) {
 	withdrawn := request(o.ID, chidi, 1)
 	call("DELETE", "/rider/interstate/requests/"+withdrawn, ngozi, nil, 404)
 	call("DELETE", "/rider/interstate/requests/"+withdrawn, chidi, nil, 200)
+	if count(`SELECT COUNT(*) FROM driver_notifications WHERE driver_id=$1::uuid AND title='Interstate booking cancelled' AND data->>'tripId'=$2 AND data->>'eventType'='interstate.event.withdrawn'`, other, o.ID) != 1 {
+		t.Fatal("Driver withdrawal notification missing or wrong destination")
+	}
 	// Confirmed cancellation is owner-only, idempotent and returns capacity.
 	cancelID := request(o.ID, chidi, 1)
 	call("POST", "/driver/interstate/trips/"+o.ID+"/requests/"+cancelID+"/accept", other, nil, 200)
@@ -409,6 +464,9 @@ func TestInterstateTripsAgainstDatabase(t *testing.T) {
 	}
 	if count(`SELECT COUNT(*) FROM interstate_bookings WHERE id=$1::uuid AND status='expired'`, expired) != 1 {
 		t.Fatal("request did not expire")
+	}
+	if count(`SELECT COUNT(*) FROM driver_notifications WHERE driver_id=$1::uuid AND title='Interstate request expired' AND data->>'tripId'=$2 AND data->>'eventType'='interstate.event.expired'`, other, o.ID) != 1 {
+		t.Fatal("Driver expiry notification missing or wrong destination")
 	}
 	call("POST", "/driver/interstate/trips/"+o.ID+"/requests/"+expired+"/accept", other, nil, 409)
 	oid := request(o.ID, rider, 1)

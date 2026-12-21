@@ -43,7 +43,13 @@ func notificationForDriverEvent(kind string, raw json.RawMessage) *InboxNotifica
 		return fmt.Sprint(value)
 	}
 	makeMessage := func(typ, title, body string) *InboxNotification {
-		return &InboxNotification{Type: typ, Title: title, Message: body, Data: raw}
+		payload := make(map[string]any, len(data)+1)
+		for key, value := range data {
+			payload[key] = value
+		}
+		payload["eventType"] = kind
+		encoded, _ := json.Marshal(payload)
+		return &InboxNotification{Type: typ, Title: title, Message: body, Data: encoded}
 	}
 	if strings.HasPrefix(kind, "interstate.event.") {
 		if str("audience") != "driver" || str("title") == "" {
@@ -97,18 +103,36 @@ func notificationForDriverEvent(kind string, raw json.RawMessage) *InboxNotifica
 		}
 		return makeMessage("inspection", "Inspection status updated", body)
 	case "driver.onboarding.updated":
+		label := "Driver approval"
 		status := humanizeNotificationValue(str("adminStatus"))
+		if str("packagesStatus") != "" {
+			label, status = "Package delivery approval", humanizeNotificationValue(str("packagesStatus"))
+		} else if str("manualVerificationStatus") != "" {
+			label, status = "Identity verification", humanizeNotificationValue(str("manualVerificationStatus"))
+		} else if str("vehicleApprovalStatus") != "" {
+			label, status = "Vehicle approval", humanizeNotificationValue(str("vehicleApprovalStatus"))
+		} else if suspended, ok := data["suspended"].(bool); ok {
+			label, status = "Driver account", "Active"
+			if suspended {
+				status = "Suspended"
+			}
+		}
 		if status == "" {
 			status = humanizeNotificationValue(str("status"))
 		}
 		if status == "" {
 			status = "updated"
 		}
-		body := "Your driver approval status is " + status + "."
+		body := label + " status: " + status + "."
 		if reason := str("reason"); reason != "" {
 			body += " " + reason
 		}
-		return makeMessage("verification", "Driver status updated", body)
+		return makeMessage("verification", label+" updated", body)
+	case "trip.message.created":
+		if str("tripId") == "" || str("audience") != "driver" {
+			return nil
+		}
+		return makeMessage("trip", "New message from your rider", "Open your trip conversation to read the message.")
 	case contracts.DriverCmdTripRequest:
 		return makeMessage("dispatch", "New ride request", "A rider has requested a trip. Open HeyGo to review the offer.")
 	case contracts.TripEventDriverAssigned:

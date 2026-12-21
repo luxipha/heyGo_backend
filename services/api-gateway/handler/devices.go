@@ -19,13 +19,21 @@ func registerDeviceRoutes(authenticated *gin.RouterGroup, pool *pgxpool.Pool) {
 
 func registerDevice(ctx *gin.Context, pool *pgxpool.Pool) {
 	var body struct {
-		ID         string `json:"id"`
-		Platform   string `json:"platform"`
-		PushToken  string `json:"pushToken"`
-		AppVersion string `json:"appVersion"`
+		ID                    string `json:"id"`
+		Platform              string `json:"platform"`
+		PushToken             string `json:"pushToken"`
+		AppVersion            string `json:"appVersion"`
+		NotificationChannelID string `json:"notificationChannelId"`
 	}
 	if err := ctx.ShouldBindJSON(&body); err != nil || body.ID == "" || len(body.ID) > 128 || (body.Platform != "ios" && body.Platform != "android") || strings.TrimSpace(body.PushToken) == "" || len(body.PushToken) > 4096 || len(body.AppVersion) > 64 {
 		driverError(ctx, http.StatusBadRequest, "invalid_device", "Device ID, platform, and push token are required")
+		return
+	}
+	if body.NotificationChannelID == "" {
+		body.NotificationChannelID = "heygo_driver_alerts_v1"
+	}
+	if body.NotificationChannelID != "heygo_driver_alerts_v1" && body.NotificationChannelID != "heygo_driver_vibrate_v1" && body.NotificationChannelID != "heygo_driver_silent_v1" {
+		driverError(ctx, 400, "invalid_notification_channel", "Choose a supported notification alert mode")
 		return
 	}
 	id, err := uuid.Parse(body.ID)
@@ -80,8 +88,8 @@ func registerDevice(ctx *gin.Context, pool *pgxpool.Pool) {
 		driverError(ctx, 503, "device_unavailable", "Device registration is unavailable")
 		return
 	}
-	err = tx.QueryRow(ctx.Request.Context(), `INSERT INTO driver_devices(id,driver_id,platform,push_token,app_version,session_id)
- VALUES($1,$2::uuid,$3,$4,$5,$6::uuid) ON CONFLICT(id) DO UPDATE SET platform=EXCLUDED.platform,push_token=EXCLUDED.push_token,app_version=EXCLUDED.app_version,session_id=EXCLUDED.session_id,revoked_at=NULL,updated_at=NOW() WHERE driver_devices.driver_id=EXCLUDED.driver_id RETURNING id`, id, user.ID, body.Platform, strings.TrimSpace(body.PushToken), strings.TrimSpace(body.AppVersion), sessionID).Scan(&id)
+	err = tx.QueryRow(ctx.Request.Context(), `INSERT INTO driver_devices(id,driver_id,platform,push_token,app_version,session_id,notification_channel_id)
+ VALUES($1,$2::uuid,$3,$4,$5,$6::uuid,$7) ON CONFLICT(id) DO UPDATE SET platform=EXCLUDED.platform,push_token=EXCLUDED.push_token,app_version=EXCLUDED.app_version,session_id=EXCLUDED.session_id,notification_channel_id=EXCLUDED.notification_channel_id,revoked_at=NULL,updated_at=NOW() WHERE driver_devices.driver_id=EXCLUDED.driver_id RETURNING id`, id, user.ID, body.Platform, strings.TrimSpace(body.PushToken), strings.TrimSpace(body.AppVersion), sessionID, body.NotificationChannelID).Scan(&id)
 	if err != nil || tx.Commit(ctx.Request.Context()) != nil {
 		driverError(ctx, 503, "device_unavailable", "Device registration is unavailable")
 		return

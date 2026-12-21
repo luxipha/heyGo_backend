@@ -227,12 +227,7 @@ func driversWSHandler(ctx *gin.Context, bus *pubsub.Client, connManager *messagi
 				logs.L().Errorw("failed to persist driver location", "driverID", driverID, "error", err)
 				continue
 			}
-			if _, err := locationTx.Exec(ctx.Request.Context(), `SELECT refresh_driver_operating_market($1::UUID)`, driverID); err != nil {
-				_ = locationTx.Rollback(ctx.Request.Context())
-				logs.L().Errorw("failed to refresh driver market", "driverID", driverID, "error", err)
-				continue
-			}
-			if err := appendRiderLocation(ctx.Request.Context(), locationTx, driverID, recordedAt, location.Location.Latitude, location.Location.Longitude, location.RecordedAt != nil); err != nil {
+			if err := appendRiderLocationAndRefreshMarket(ctx.Request.Context(), locationTx, driverID, recordedAt, location.Location.Latitude, location.Location.Longitude, location.RecordedAt != nil); err != nil {
 				_ = locationTx.Rollback(ctx.Request.Context())
 				continue
 			}
@@ -287,6 +282,16 @@ func riderReplayCursor(cursor string) string {
 		return "evt_0"
 	}
 	return cursor
+}
+
+// Match the trip -> driver lock order used by terminal delivery actions.
+// Refreshing the driver first deadlocks against driver_release_job.
+func appendRiderLocationAndRefreshMarket(ctx context.Context, tx pgx.Tx, driverID string, at time.Time, lat, lng float64, deviceCapture ...bool) error {
+	if err := appendRiderLocation(ctx, tx, driverID, at, lat, lng, deviceCapture...); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `SELECT refresh_driver_operating_market($1::UUID)`, driverID)
+	return err
 }
 
 func appendRiderLocation(ctx context.Context, tx pgx.Tx, driverID string, at time.Time, lat, lng float64, deviceCapture ...bool) error {

@@ -337,6 +337,20 @@ func TestDeliveryCustodyAndPrivacy(t *testing.T) {
 		t.Fatalf("earnings %d %v", earnings, e)
 	}
 }
+
+func TestDeliveryArrivalProjectsPreciseRiderNotification(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	id := f.book(t)
+	f.assign(t, id)
+	if err := f.s.Act(ctx, f.driver, id, action(t, f, id, f.driver, "arrive", "", "", 0)); err != nil {
+		t.Fatal(err)
+	}
+	var title string
+	if err := f.p.QueryRow(ctx, `SELECT title FROM rider_notifications WHERE rider_id=$1::uuid AND data->'target'->>'id'=$2 ORDER BY id DESC LIMIT 1`, f.owner, id).Scan(&title); err != nil || title != "Rider arrived" {
+		t.Fatalf("arrival notification: %q %v", title, err)
+	}
+}
 func TestScheduledDeliveryRouteAndExpiry(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()

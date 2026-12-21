@@ -331,6 +331,7 @@ func registerInterstateRoutes(group *gin.RouterGroup, pool *pgxpool.Pool) {
 }
 
 func (a *interstateAPI) register(group *gin.RouterGroup) {
+	group.POST("/t/:trackingCode", a.saveLinkIntent)
 	d := group.Group("/driver/interstate", gatewayauth.RequireRole("driver"))
 	d.GET("/demand", a.demand)
 	d.GET("/config", a.placeConfig)
@@ -359,6 +360,9 @@ func (a *interstateAPI) register(group *gin.RouterGroup) {
 	r.GET("/seats/:bookingID", a.riderSeats)
 	r.GET("/seats/:bookingID/contact", a.riderContact)
 	r.GET("/trips", a.riderTrips)
+	r.GET("/shared/:code", a.riderSharedTrip)
+	r.GET("/link-intent", a.pendingLinkIntent)
+	r.DELETE("/link-intent/:intentID", a.dismissLinkIntent)
 	r.GET("/config", a.placeConfig)
 	r.POST("/trips/:tripID/requests", a.requestSeats)
 	r.DELETE("/requests/:bookingID", a.withdrawRequest)
@@ -1138,6 +1142,9 @@ func StartInterstateJobs(ctx context.Context, pool *pgxpool.Pool) {
 }
 
 func RunInterstateJobsOnce(ctx context.Context, pool *pgxpool.Pool, now time.Time) error {
+	if _, err := pool.Exec(ctx, `DELETE FROM interstate_link_intents WHERE expires_at<=$1`, now); err != nil {
+		return err
+	}
 	for i := 0; i < 100; i++ {
 		found, err := expireInterstateRequests(ctx, pool, now)
 		if err != nil {

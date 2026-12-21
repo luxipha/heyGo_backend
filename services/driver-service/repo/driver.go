@@ -114,6 +114,9 @@ func (r *postgresDriverRepo) UpsertOnline(ctx context.Context, d *pb.Driver) (*p
 	if result.RowsAffected() == 0 {
 		return nil, fmt.Errorf("driver is not eligible to go online or package does not match")
 	}
+	if err = reconcileTerminalAssignments(ctx, tx, d.Id); err != nil {
+		return nil, err
+	}
 	// Only a successful server-accepted online transition is activation evidence.
 	if _, err = tx.Exec(ctx, `INSERT INTO driver_first_online(driver_id)
  SELECT u.id FROM users u WHERE u.id=$1::uuid AND u.active AND u.phone_verified_at IS NOT NULL AND COALESCE(u.phone_e164,'')<>''
@@ -125,6 +128,38 @@ func (r *postgresDriverRepo) UpsertOnline(ctx context.Context, d *pb.Driver) (*p
 		return nil, err
 	}
 	return r.get(ctx, d.Id)
+}
+
+// Repair reservations left behind by legacy terminal cleanup. Terminal trip
+// states are authoritative; never release a pending or active trip here.
+// Called after the driver row is locked by the accepted online transition.
+func reconcileTerminalAssignments(ctx context.Context, tx pgx.Tx, driverID string) error {
+	rows, err := tx.Query(ctx, `UPDATE driver_assignments a
+ SET status=CASE WHEN t.status='completed' THEN 'completed' ELSE 'cancelled' END,
+ responded_at=COALESCE(a.responded_at,NOW())
+ FROM trips t WHERE t.id=a.trip_id AND a.driver_id=$1::uuid
+ AND a.status IN('offered','accepted') AND t.status IN('completed','cancelled')
+ RETURNING a.trip_id::text`, driverID)
+	if err != nil {
+		return err
+	}
+	var finished string
+	for rows.Next() {
+		if err = rows.Scan(&finished); err != nil {
+			break
+		}
+	}
+	if err == nil {
+		err = rows.Err()
+	}
+	rows.Close()
+	if err != nil || finished == "" {
+		return err
+	}
+	// Recompute from the remaining stack, preserving other accepted jobs and
+	// pending offers as well as the normal balance/eligibility gates.
+	_, err = tx.Exec(ctx, `SELECT driver_release_job($1::uuid,$2::uuid)`, driverID, finished)
+	return err
 }
 
 func (r *postgresDriverRepo) SetOffline(ctx context.Context, id string) error {

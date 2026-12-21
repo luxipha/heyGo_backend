@@ -79,6 +79,37 @@ func TestFCMSenderOAuthAndDelivery(t *testing.T) {
 	}
 }
 
+func TestFCMDriverAlertChannels(t *testing.T) {
+	for _, channel := range []string{"heygo_driver_alerts_v1", "heygo_driver_vibrate_v1", "heygo_driver_silent_v1"} {
+		t.Run(channel, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var payload struct {
+					Message struct {
+						Android struct {
+							Priority     string `json:"priority"`
+							Notification struct {
+								Channel string `json:"channel_id"`
+							} `json:"notification"`
+						} `json:"android"`
+					} `json:"message"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+					t.Fatal(err)
+				}
+				if payload.Message.Android.Priority != "high" || payload.Message.Android.Notification.Channel != channel {
+					t.Errorf("wrong Android alert channel: %+v", payload)
+				}
+				w.WriteHeader(200)
+			}))
+			defer server.Close()
+			sender := &fcmSender{projectID: "test", apiBaseURL: server.URL, client: server.Client(), tokenSource: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "test"})}
+			if err := sender.sendWithData(context.Background(), "device", "Title", "Body", map[string]string{"notification_id": "1", "notification_channel_id": channel}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestFCMADCDelivery(t *testing.T) {
 	var calls int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

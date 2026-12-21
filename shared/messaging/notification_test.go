@@ -2,6 +2,7 @@ package messaging
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/luxipha/heyGo_backend/shared/contracts"
@@ -32,6 +33,30 @@ func TestNotificationForSupportReply(t *testing.T) {
 	for _, raw := range []string{`{"senderKind":"staff","audience":"rider"}`, `{"senderKind":"user","audience":"driver"}`} {
 		if notificationForDriverEvent("support.message.created", json.RawMessage(raw)) != nil {
 			t.Fatalf("%s must not notify the driver", raw)
+		}
+	}
+}
+
+func TestDriverVerificationDecisionsAndPrivateChat(t *testing.T) {
+	for _, test := range []struct{ raw, title, body string }{
+		{`{"packagesStatus":"rejected","reason":"Review package capacity"}`, "Package delivery approval updated", "Package delivery approval status: Rejected. Review package capacity"},
+		{`{"packagesStatus":"approved"}`, "Package delivery approval updated", "Package delivery approval status: Approved."},
+		{`{"manualVerificationStatus":"rejected","reason":"ID is unreadable"}`, "Identity verification updated", "Identity verification status: Rejected. ID is unreadable"},
+		{`{"suspended":true,"reason":"Contact support"}`, "Driver account updated", "Driver account status: Suspended. Contact support"},
+	} {
+		n := notificationForDriverEvent("driver.onboarding.updated", json.RawMessage(test.raw))
+		if n == nil || n.Title != test.title || n.Message != test.body {
+			t.Fatalf("decision %s: %+v", test.raw, n)
+		}
+	}
+	for _, audience := range []string{"driver", "rider"} {
+		n := notificationForDriverEvent("trip.message.created", json.RawMessage(`{"tripId":"trip","audience":"`+audience+`","message":{"body":"private message"}}`))
+		if audience == "driver" {
+			if n == nil || n.Title != "New message from your rider" || strings.Contains(n.Message, "private message") {
+				t.Fatalf("chat %+v", n)
+			}
+		} else if n != nil {
+			t.Fatal("Rider chat event must not create Driver notification")
 		}
 	}
 }

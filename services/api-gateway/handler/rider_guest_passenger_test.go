@@ -8,7 +8,9 @@ func TestNormalizeGuestPassenger(t *testing.T) {
 		valid       bool
 	}{
 		{"", "", true}, {" Amina ", " +2348012345678 ", true},
-		{"Amina", "08012345678", false}, {"", "+2348012345678", false},
+		{"Amina", "08012345678", true}, {"Amina", "0801 234-5678", true},
+		{"Amina", "2348012345678", true}, {"Amina", "080123", false},
+		{"", "+2348012345678", false},
 		{"Amina", "", false}, {"A\nmina", "+2348012345678", false},
 		{"Amina", "+0001234567", false},
 	} {

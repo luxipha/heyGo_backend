@@ -156,15 +156,27 @@ func TestInterstateSharePageOnTrackingRoute(t *testing.T) {
 		return w
 	}
 	open := &interstateShare{Status: "open", Route: "Lagos → Enugu", Departure: "Wed 23 Dec, 6:00 AM", Driver: "Tunde", Vehicle: "Toyota Sienna",
-		FromPoint: "Ojota park gate", ToPoint: "Holy Ghost junction", PriceNaira: 25000, SeatsLeft: 2, TakingBookings: true}
+		FromPoint: "Ojota park gate", FromCity: "Lagos", FromArea: "Ikorodu Road, Kosofe, Lagos 101233, Nigeria", ToPoint: "Holy Ghost junction, Enugu", ToCity: "Enugu", PriceNaira: 25000, SeatsLeft: 2, TakingBookings: true}
 	w := get(fakeInterstateShares{share: open}, "/t/TUN23A")
-	for _, want := range []string{"Lagos → Enugu", "Wed 23 Dec, 6:00 AM", "Tunde · Toyota Sienna", "₦25,000 a seat", "2 seats left", "Get the heyGo app", interstateRiderAppURL} {
+	for _, want := range []string{"Lagos → Enugu", "Wed 23 Dec, 6:00 AM", "Toyota Sienna", "₦25,000", "2 seats left", "Get heyGo to request", "Number of seats", "Your trip:", "referrer=interstate%3DTUN23A%26seats%3D1"} {
 		if w.Code != 200 || !strings.Contains(w.Body.String(), want) {
 			t.Fatalf("share page missing %q (%d)", want, w.Code)
 		}
 	}
+	if !strings.Contains(w.Body.String(), "<b>Meet</b> Ojota park gate, Lagos</p>") || !strings.Contains(w.Body.String(), "<b>Drop</b> Holy Ghost junction, Enugu</p>") {
+		t.Fatal("meeting points are not compact or duplicate their city")
+	}
 	if strings.Contains(w.Body.String(), "+234") || strings.Contains(w.Body.String(), "tel:") {
 		t.Fatal("share page shows a phone number")
+	}
+	w = get(fakeInterstateShares{share: open}, "/t/TUN23A?seats=99")
+	if !strings.Contains(w.Body.String(), `data-selected="2"`) {
+		t.Fatal("seat quantity not clamped")
+	}
+	for _, asset := range []string{"style.css", "page.js", "figtree.woff2", "outfit.woff2"} {
+		if assetResponse := get(fakeInterstateShares{}, "/delivery-web/assets/interstate/"+asset); assetResponse.Code != 200 || assetResponse.Body.Len() == 0 {
+			t.Fatalf("asset %s unavailable", asset)
+		}
 	}
 	full := *open
 	full.SeatsLeft = 0

@@ -54,29 +54,12 @@ func (a *interstateAPI) riderTrips(c *gin.Context) {
 	}
 	trips := []gin.H{}
 	for _, p := range ids {
-		v, e := readInterstateTrip(c.Request.Context(), a.pool, p.id, p.driver)
+		post, e := a.riderPost(c.Request.Context(), p.id, p.driver)
 		if e != nil {
 			interstateFail(c, e)
 			return
 		}
-		name, e := interstateDriverFirstName(c.Request.Context(), a.pool, p.driver)
-		if e != nil {
-			interstateFail(c, e)
-			return
-		}
-		var vehicle, plate string
-		var rating *float64
-		var count int
-		e = a.pool.QueryRow(c.Request.Context(), `SELECT
-          COALESCE(NULLIF(btrim(concat_ws(' ',v.color,v.make,v.model)),''),''),COALESCE(v.plate,''),
-          (SELECT ROUND(AVG(r.rating)::numeric,1)::float8 FROM trip_ratings r JOIN trips rt ON rt.id=r.trip_id WHERE r.subject_id=$1::uuid AND r.actor_id=rt.rider_id AND rt.assigned_driver_id=$1::uuid AND rt.status='completed'),
-          (SELECT COUNT(*) FROM trips WHERE assigned_driver_id=$1::uuid AND status='completed')
-          FROM driver_vehicles v WHERE v.driver_id=$1::uuid`, p.driver).Scan(&vehicle, &plate, &rating, &count)
-		if e != nil {
-			interstateFail(c, e)
-			return
-		}
-		trips = append(trips, gin.H{"id": v.ID, "shareCode": v.ShareCode, "fromCity": v.FromCity, "toCity": v.ToCity, "fromPoint": v.FromPoint, "toPoint": v.ToPoint, "departAt": v.DepartAt, "priceNaira": v.PriceNaira, "seatsLeft": v.SeatsLeft, "requestsOpen": v.RequestsOpen, "driverFirstName": name, "vehicleName": vehicle, "vehiclePlate": plate, "rating": rating, "completedTrips": count})
+		trips = append(trips, post)
 	}
 	heroData(c, gin.H{"trips": trips})
 }
@@ -90,6 +73,14 @@ func interstateDriverEvent(ctx context.Context, tx pgx.Tx, driver, trip string, 
 	if kind == "requested" {
 		payload["title"] = "New seat request"
 		payload["message"] = "A rider requested seats on your interstate trip. Review their request."
+	}
+	if kind == "withdrawn" {
+		payload["title"] = "Interstate booking cancelled"
+		payload["message"] = "A rider cancelled their seat request or booking. Open your trip to check the available seats."
+	}
+	if kind == "expired" {
+		payload["title"] = "Interstate request expired"
+		payload["message"] = "A seat request expired. Open your trip to review the remaining requests and bookings."
 	}
 	data, _ := json.Marshal(payload)
 	_, err := messaging.AppendEventTx(ctx, tx, driver, fmt.Sprintf("interstate:%s:%d:%s", trip, revision, kind), "interstate.event."+kind, data)
@@ -510,4 +501,62 @@ func (a *interstateAPI) riderContact(c *gin.Context) {
 		return
 	}
 	heroData(c, gin.H{"phone": phone})
+}
+
+func (a *interstateAPI) riderPost(ctx context.Context, id, driver string) (gin.H, error) {
+	v, e := readInterstateTrip(ctx, a.pool, id, driver)
+	if e != nil {
+		return nil, e
+	}
+	name, e := interstateDriverFirstName(ctx, a.pool, driver)
+	if e != nil {
+		return nil, e
+	}
+	var vehicle, plate string
+	var rating *float64
+	var count int
+	e = a.pool.QueryRow(ctx, `SELECT
+          COALESCE(NULLIF(btrim(concat_ws(' ',v.color,v.make,v.model)),''),''),COALESCE(v.plate,''),
+          (SELECT ROUND(AVG(r.rating)::numeric,1)::float8 FROM trip_ratings r JOIN trips rt ON rt.id=r.trip_id WHERE r.subject_id=$1::uuid AND r.actor_id=rt.rider_id AND rt.assigned_driver_id=$1::uuid AND rt.status='completed'),
+          (SELECT COUNT(*) FROM trips WHERE assigned_driver_id=$1::uuid AND status='completed')
+          FROM driver_vehicles v WHERE v.driver_id=$1::uuid`, driver).Scan(&vehicle, &plate, &rating, &count)
+	if e != nil {
+		return nil, e
+	}
+	return gin.H{"id": v.ID, "shareCode": v.ShareCode, "fromCity": v.FromCity, "toCity": v.ToCity, "fromPoint": v.FromPoint, "toPoint": v.ToPoint, "departAt": v.DepartAt, "priceNaira": v.PriceNaira, "seatsLeft": v.SeatsLeft, "requestsOpen": v.RequestsOpen, "driverFirstName": name, "vehicleName": vehicle, "vehiclePlate": plate, "rating": rating, "completedTrips": count}, nil
+}
+
+// Resolve a shared trip directly, independent of the browse-list page size.
+func (a *interstateAPI) riderSharedTrip(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
+	code := c.Param("code")
+	if !isInterstateShareCode(code) {
+		driverError(c, 404, "interstate_trip_not_found", "This trip is no longer available.")
+		return
+	}
+	policy, err := readInterstatePolicy(c.Request.Context(), a.pool)
+	if err != nil {
+		interstateFail(c, err)
+		return
+	}
+	if !policy.Enabled {
+		driverError(c, 404, "interstate_trip_not_found", "This trip is no longer available.")
+		return
+	}
+	var id, driver string
+	err = a.pool.QueryRow(c.Request.Context(), `SELECT t.id::text,t.driver_id::text FROM interstate_trips t WHERE t.share_code=$1 AND t.status='open' AND t.depart_at>$2 AND EXISTS(SELECT 1 FROM driver_eligibility e WHERE e.driver_id=t.driver_id AND e.eligible_to_drive)`, strings.ToUpper(code), a.clock()).Scan(&id, &driver)
+	if errors.Is(err, pgx.ErrNoRows) {
+		driverError(c, 404, "interstate_trip_not_found", "This trip is no longer available.")
+		return
+	}
+	if err != nil {
+		interstateFail(c, err)
+		return
+	}
+	post, err := a.riderPost(c.Request.Context(), id, driver)
+	if err != nil {
+		interstateFail(c, err)
+		return
+	}
+	heroData(c, gin.H{"trip": post})
 }

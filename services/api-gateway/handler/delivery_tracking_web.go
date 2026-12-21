@@ -28,6 +28,7 @@ type deliveryStatusTracker interface {
 // shares, when given, serves interstate share codes (6–8 characters) on the
 // same /t/{code} route; delivery tracking codes are 12 or 15.
 func registerDeliveryTrackingWeb(public *gin.Engine, s deliveryStatusTracker, shares ...interstateShareFinder) {
+
 	limiter := httpmiddleware.NewRateLimiter(10, time.Minute)
 	guard := func(c *gin.Context) { c.Header("Cache-Control", "no-store"); limiter.Middleware(c) }
 	public.GET("/delivery-tracking", guard, func(c *gin.Context) {
@@ -46,7 +47,13 @@ func registerDeliveryTrackingWeb(public *gin.Engine, s deliveryStatusTracker, sh
 			c.Status(404)
 			return
 		}
-		data, err := deliveryWebFiles.ReadFile("delivery_web/" + name)
+		var data []byte
+		var err error
+		if strings.HasPrefix(name, "interstate/") {
+			data, err = interstateWebFiles.ReadFile("interstate_web/assets/" + strings.TrimPrefix(name, "interstate/"))
+		} else {
+			data, err = deliveryWebFiles.ReadFile("delivery_web/" + name)
+		}
 		if err != nil || name == "page.html" {
 			c.Status(404)
 			return

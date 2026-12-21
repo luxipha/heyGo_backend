@@ -17,7 +17,7 @@ import (
 func (a *riderAccountAPI) notificationPreferences(c *gin.Context) {
 	var ride, account, promotions bool
 	var updated *time.Time
-	err := a.pool.QueryRow(c.Request.Context(), `SELECT COALESCE(p.ride_updates,TRUE),COALESCE(p.account_alerts,TRUE),COALESCE(p.promotions,FALSE),p.updated_at FROM users u LEFT JOIN rider_notification_preferences p ON p.rider_id=u.id WHERE u.id=$1::UUID AND u.active`, riderAccountOwner(c)).Scan(&ride, &account, &promotions, &updated)
+	err := a.pool.QueryRow(c.Request.Context(), `SELECT COALESCE(p.ride_updates,TRUE),COALESCE(p.account_alerts,TRUE),COALESCE(p.promotions,TRUE),p.updated_at FROM users u LEFT JOIN rider_notification_preferences p ON p.rider_id=u.id WHERE u.id=$1::UUID AND u.active`, riderAccountOwner(c)).Scan(&ride, &account, &promotions, &updated)
 	if err != nil {
 		accountError(c)
 		return
@@ -40,7 +40,7 @@ func (a *riderAccountAPI) patchNotificationPreferences(c *gin.Context) {
 		return
 	}
 	defer tx.Rollback(c.Request.Context())
-	_, err = tx.Exec(c.Request.Context(), `INSERT INTO rider_notification_preferences(rider_id,ride_updates,account_alerts,promotions) VALUES($1::UUID,COALESCE($2,TRUE),COALESCE($3,TRUE),COALESCE($4,FALSE)) ON CONFLICT(rider_id) DO UPDATE SET ride_updates=COALESCE($2,rider_notification_preferences.ride_updates),account_alerts=COALESCE($3,rider_notification_preferences.account_alerts),promotions=COALESCE($4,rider_notification_preferences.promotions),updated_at=NOW()`, riderAccountOwner(c), p.Ride, p.Account, p.Promotions)
+	_, err = tx.Exec(c.Request.Context(), `INSERT INTO rider_notification_preferences(rider_id,ride_updates,account_alerts,promotions) VALUES($1::UUID,COALESCE($2,TRUE),COALESCE($3,TRUE),COALESCE($4,TRUE)) ON CONFLICT(rider_id) DO UPDATE SET ride_updates=COALESCE($2,rider_notification_preferences.ride_updates),account_alerts=COALESCE($3,rider_notification_preferences.account_alerts),promotions=COALESCE($4,rider_notification_preferences.promotions),updated_at=NOW()`, riderAccountOwner(c), p.Ride, p.Account, p.Promotions)
 	if err == nil {
 		_, err = tx.Exec(c.Request.Context(), `UPDATE rider_notification_push_deliveries d SET status='dead',lease_until=NULL,last_error='preference_disabled' FROM rider_notifications n JOIN rider_notification_preferences p ON p.rider_id=n.rider_id WHERE d.notification_id=n.id AND n.rider_id=$1::UUID AND d.status='pending' AND NOT CASE n.type WHEN 'ride_updates' THEN p.ride_updates WHEN 'account_alerts' THEN p.account_alerts ELSE p.promotions END`, riderAccountOwner(c))
 	}

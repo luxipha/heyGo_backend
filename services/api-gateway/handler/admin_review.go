@@ -87,6 +87,16 @@ func insertDriverEvent(ctx *gin.Context, tx pgx.Tx, driverID, kind string, data 
 	if err != nil {
 		return contracts.WSMessage{}, err
 	}
+	if vehicle := ctx.GetString("selectedVehicleId"); vehicle != "" && !ctx.GetBool("sharedDriverEvidence") {
+		var payload map[string]any
+		if json.Unmarshal(raw, &payload) == nil && payload != nil {
+			payload["vehicleId"] = vehicle
+			raw, err = json.Marshal(payload)
+			if err != nil {
+				return contracts.WSMessage{}, err
+			}
+		}
+	}
 	return messaging.AppendEventTx(ctx.Request.Context(), tx, driverID, uuid.NewString(), kind, raw)
 }
 func reviewFailure(ctx *gin.Context) {

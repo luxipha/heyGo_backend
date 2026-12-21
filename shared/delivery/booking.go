@@ -284,7 +284,7 @@ func event(ctx context.Context, tx pgx.Tx, id, kind string) error {
 	if e := tx.QueryRow(ctx, `SELECT t.rider_id::text,t.assigned_driver_id::text,t.version+j.version,j.stage FROM trips t JOIN delivery_jobs j ON j.trip_id=t.id WHERE t.id=$1::uuid`, id).Scan(&owner, &driver, &rev, &stage); e != nil {
 		return e
 	}
-	data, _ := json.Marshal(map[string]any{"deliveryId": id, "revision": rev, "stage": stage})
+	data, _ := json.Marshal(map[string]any{"deliveryId": id, "revision": rev, "stage": stage, "action": kind})
 	recipients := []string{owner}
 	if driver != nil && *driver != owner {
 		recipients = append(recipients, *driver)
@@ -295,8 +295,12 @@ func event(ctx context.Context, tx pgx.Tx, id, kind string) error {
 		if _, e := messaging.AppendEventTx(ctx, tx, recipient, source, "delivery.updated", data); e != nil {
 			return e
 		}
-		if e := messaging.AppendNotificationTx(ctx, tx, recipient, source, messaging.InboxNotification{Type: "delivery.updated", Title: "Delivery update", Message: "Open your delivery for the latest status.", Data: data}); e != nil {
-			return e
+		// Rider fan-out is handled by AppendEventTx with ownership checks.
+		// The Driver inbox belongs only to the assigned counterpart.
+		if driver != nil && recipient == *driver && recipient != owner {
+			if e := messaging.AppendNotificationTx(ctx, tx, recipient, source, messaging.InboxNotification{Type: "delivery.updated", Title: "Delivery update", Message: "Open your delivery for the latest status.", Data: data}); e != nil {
+				return e
+			}
 		}
 	}
 	return nil

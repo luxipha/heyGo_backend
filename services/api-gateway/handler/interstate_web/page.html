@@ -1,36 +1,43 @@
 <!doctype html>
 <html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <meta name="referrer" content="no-referrer" />
-    <meta name="robots" content="noindex,nofollow" />
-    <meta name="color-scheme" content="light dark" />
-    <title>heyGo · {{if .Found}}{{.Route}}{{else}}Interstate trip{{end}}</title>
-    <link rel="stylesheet" href="/delivery-web/assets/style.css" />
-  </head>
-  <body>
-    <main>
-      <a class="brand" href="/">heyGo</a>
-      {{if .Found}}
-      <h1>{{.Route}}</h1>
-      <p>{{.Departure}}</p>
-      <div class="card">
-        <h2>{{.Driver}}{{if .Vehicle}} · {{.Vehicle}}{{end}}</h2>
-        <p>Meet at {{.FromPoint}}{{if .FromArea}}, {{.FromArea}}{{end}}</p>
-        <p>Drop-off at {{.ToPoint}}{{if .ToArea}}, {{.ToArea}}{{end}}</p>
-        <p><strong>{{.Price}} a seat</strong>, cash to the driver</p>
-        <p>{{.Availability}}</p>
-      </div>
-      <p>
-        The driver books your seat with your phone number. Get the heyGo app
-        with that number to see your seat and trip updates.
-      </p>
-      {{else}}
-      <h1>Interstate trip</h1>
-      <p>{{.Message}}</p>
-      {{end}}
-      <a class="button primary" href="{{.AppURL}}">Get the heyGo app</a>
-    </main>
-  </body>
-</html>
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="referrer" content="no-referrer"><meta name="robots" content="noindex,nofollow"><meta name="color-scheme" content="light">
+<title>heyGo · {{if .Found}}{{.Route}}{{else}}Interstate trip{{end}}</title>
+<link rel="stylesheet" href="/delivery-web/assets/interstate/style.css?v=832b73a79ad9">
+<script src="/delivery-web/assets/interstate/page.js" defer></script>
+</head>
+<body data-code="{{.Code}}" data-selected="{{.Selected}}" data-max="{{.Seats}}" data-ios-url="{{.IOSAppURL}}">
+<div class="page">
+<header><a class="brand" href="/">heyGo</a>{{if .Found}}<button class="open-app" type="button">Have heyGo? Open</button>{{end}}</header>
+<main>
+{{if .Found}}
+<section class="trip" aria-label="Trip details">
+<div class="eyebrow"><span>Shared by {{.Driver}}</span><span class="availability">{{.Availability}}</span></div>
+<h1>{{.Route}}</h1><p class="departure">{{.Departure}} · Lagos time</p>
+<div class="points"><p title="{{.FromArea}}"><b>Meet</b> {{.FromPoint}}</p><p title="{{.ToArea}}"><b>Drop</b> {{.ToPoint}}</p></div>
+<p class="fare"><strong>{{.Price}}</strong><span>a seat · cash to {{.Driver}} on the day</span></p>
+</section>
+<section class="driver" aria-label="Driver"><div class="avatar" aria-hidden="true">{{.Initial}}{{if .Verified}}<span>✓</span>{{end}}</div><div><h2>{{.Driver}}{{if .Verified}} <span class="sr-only"> · Verified driver</span>{{end}}</h2><p class="rating">{{if .Rating}}{{.Rating}} ★ · {{end}}{{.CompletedTrips}} completed trips</p>{{if .Vehicle}}<p class="vehicle">{{.Vehicle}}{{if .Plate}} · {{.Plate}}{{end}}</p>{{end}}</div></section>
+{{if .Available}}
+<section class="seats" aria-label="Number of seats"><div><h2>Seats</h2><p>Keep your selection in the app</p></div><div class="stepper"><button id="less" aria-label="Fewer seats" type="button">−</button><output id="quantity" aria-live="polite">{{.Selected}}</output><button id="more" aria-label="More seats" type="button">+</button></div></section>
+{{end}}
+<section class="how"><h2>How it works</h2><ol><li>Request a seat in heyGo. {{.Driver}} accepts your request.</li><li>Review your confirmed seat in the app.</li><li>Meet at {{.FromPoint}} and pay {{.Driver}} cash.</li></ol></section>
+{{else}}
+<section class="empty"><h1>Interstate trip</h1><p>{{.Message}}</p></section>
+{{end}}
+</main>
+<footer>{{if .Available}}<button id="get-app" class="primary" type="button">Get heyGo to request <span id="cta-seats">{{.Selected}} seat{{if ne .Selected 1}}s{{end}}</span></button><p>Free. Open heyGo to continue with this trip.</p>{{else}}<a class="primary" href="{{.AppURL}}">Get the heyGo app</a>{{end}}</footer>
+</div>
+{{if .Found}}
+<dialog id="install" aria-labelledby="install-title"><div class="handle" aria-hidden="true"></div><div class="app"><div class="app-icon" aria-hidden="true">hG</div><div><h2 id="install-title">heyGo: fair rides</h2><p>Free · rides, packages, interstate</p></div></div><p class="saved"><b>Your trip:</b> {{.Route}}, <span id="saved-seats">{{.Selected}} seat</span>. <span id="install-help">Install and open heyGo, then sign in to continue. Your seat is only requested when you submit it in the app.</span></p><a id="store" class="primary" href="{{.AppURL}}">Install from Google Play</a><section id="ios-handoff" hidden aria-label="Save your trip">
+<h3>Save this trip</h3><p>Use the same phone number when you sign in to heyGo.</p>
+<form id="phone-form" method="post"><label for="phone">Phone number</label><input id="phone" name="phone" type="tel" autocomplete="tel" placeholder="Include country code" maxlength="25" required><button class="primary" type="submit">Send code</button></form>
+<form id="otp-form" method="post" hidden><label for="otp">SMS code</label><input id="otp" name="otp" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required><button class="primary" type="submit">Verify and save trip</button><button id="change-phone" class="text-action" type="button">Change number</button><button id="resend" class="text-action" type="button">Send another code</button></form>
+<form id="pin-form" method="post" hidden><label for="pin">Security PIN</label><input id="pin" name="pin" type="password" inputmode="numeric" autocomplete="off" maxlength="6" required><button class="primary" type="submit">Verify and save trip</button></form>
+<button id="retry-save" class="primary" type="button" hidden>Save trip</button>
+<p id="handoff-notice" role="status" aria-live="polite" hidden></p>
+<p id="ios-help">iPhone installation isn’t available yet.</p>
+</section><button class="not-now" id="not-now" type="button">Not now</button></dialog>
+{{end}}
+</body></html>

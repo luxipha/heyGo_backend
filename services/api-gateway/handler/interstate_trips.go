@@ -496,12 +496,12 @@ func (a *interstateAPI) create(c *gin.Context) {
 		driverError(c, 400, "invalid_interstate_points", "Add a pickup and drop-off point riders can find.")
 		return
 	}
-	fromPlace, placeErr := a.resolvePoint(c.Request.Context(), from, b.FromPlaceID)
+	fromPlace, placeErr := a.meetingPoint(c.Request.Context(), from, b.FromPlaceID, b.FromPoint, b.FromArea)
 	if placeErr != nil {
 		interstateFail(c, placeErr)
 		return
 	}
-	toPlace, placeErr := a.resolvePoint(c.Request.Context(), to, b.ToPlaceID)
+	toPlace, placeErr := a.meetingPoint(c.Request.Context(), to, b.ToPlaceID, b.ToPoint, b.ToArea)
 	if placeErr != nil {
 		interstateFail(c, placeErr)
 		return
@@ -615,9 +615,7 @@ func (a *interstateAPI) create(c *gin.Context) {
 		interstateFail(c, errors.New("no free interstate share code"))
 		return
 	}
-	fromRaw, _ := json.Marshal(fromPlace)
-	toRaw, _ := json.Marshal(toPlace)
-	if _, err = tx.Exec(ctx, `UPDATE interstate_trips SET from_place=$2,to_place=$3 WHERE id=$1::uuid`, id, fromRaw, toRaw); err != nil {
+	if _, err = tx.Exec(ctx, `UPDATE interstate_trips SET from_place=$2,to_place=$3 WHERE id=$1::uuid`, id, interstatePlaceJSON(fromPlace), interstatePlaceJSON(toPlace)); err != nil {
 		interstateFail(c, err)
 		return
 	}
@@ -734,20 +732,25 @@ func (a *interstateAPI) edit(c *gin.Context) {
 	}
 	a.mutate(c, b.Revision, []string{"open"}, func(ctx context.Context, tx pgx.Tx, t *lockedInterstateTrip) error {
 		if b.FromPoint != nil || b.FromPlaceID != nil || b.FromArea != nil {
-			id := ""
+			id, typed, typedArea := "", "", ""
 			if b.FromPlaceID != nil {
 				id = *b.FromPlaceID
+			}
+			if b.FromPoint != nil {
+				typed = *b.FromPoint
+			}
+			if b.FromArea != nil {
+				typedArea = *b.FromArea
 			}
 			var city string
 			if err := tx.QueryRow(ctx, `SELECT from_city FROM interstate_trips WHERE id=$1::uuid`, t.ID).Scan(&city); err != nil {
 				return err
 			}
-			p, err := a.resolvePoint(ctx, city, id)
+			p, err := a.meetingPoint(ctx, city, id, typed, typedArea)
 			if err != nil {
 				return err
 			}
-			raw, _ := json.Marshal(p)
-			if _, err = tx.Exec(ctx, `UPDATE interstate_trips SET from_place=$2,from_point=$3 WHERE id=$1::uuid`, t.ID, raw, p.Name); err != nil {
+			if _, err = tx.Exec(ctx, `UPDATE interstate_trips SET from_place=$2,from_point=$3 WHERE id=$1::uuid`, t.ID, interstatePlaceJSON(p), p.Name); err != nil {
 				return err
 			}
 			b.FromPoint = &p.Name
@@ -758,20 +761,25 @@ func (a *interstateAPI) edit(c *gin.Context) {
 			}
 		}
 		if b.ToPoint != nil || b.ToPlaceID != nil || b.ToArea != nil {
-			id := ""
+			id, typed, typedArea := "", "", ""
 			if b.ToPlaceID != nil {
 				id = *b.ToPlaceID
+			}
+			if b.ToPoint != nil {
+				typed = *b.ToPoint
+			}
+			if b.ToArea != nil {
+				typedArea = *b.ToArea
 			}
 			var city string
 			if err := tx.QueryRow(ctx, `SELECT to_city FROM interstate_trips WHERE id=$1::uuid`, t.ID).Scan(&city); err != nil {
 				return err
 			}
-			p, err := a.resolvePoint(ctx, city, id)
+			p, err := a.meetingPoint(ctx, city, id, typed, typedArea)
 			if err != nil {
 				return err
 			}
-			raw, _ := json.Marshal(p)
-			if _, err = tx.Exec(ctx, `UPDATE interstate_trips SET to_place=$2,to_point=$3 WHERE id=$1::uuid`, t.ID, raw, p.Name); err != nil {
+			if _, err = tx.Exec(ctx, `UPDATE interstate_trips SET to_place=$2,to_point=$3 WHERE id=$1::uuid`, t.ID, interstatePlaceJSON(p), p.Name); err != nil {
 				return err
 			}
 			b.ToPoint = &p.Name

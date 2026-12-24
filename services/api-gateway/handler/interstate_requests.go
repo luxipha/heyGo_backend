@@ -64,8 +64,13 @@ func (a *interstateAPI) riderTrips(c *gin.Context) {
 	heroData(c, gin.H{"trips": trips})
 }
 
-func interstateDriverEvent(ctx context.Context, tx pgx.Tx, driver, trip string, revision int64, kind string) error {
+func interstateDriverEvent(ctx context.Context, tx pgx.Tx, driver, trip string, revision int64, kind string, booking ...gin.H) error {
 	payload := gin.H{"audience": "driver", "tripId": trip, "refreshInterstate": true}
+	if len(booking) > 0 {
+		for key, value := range booking[0] {
+			payload[key] = value
+		}
+	}
 	if kind == "reconfirmed" {
 		payload["title"] = "Rider is still coming"
 		payload["message"] = "A booked rider confirmed they are still coming on your interstate trip."
@@ -273,9 +278,9 @@ func (a *interstateAPI) withdrawRequest(c *gin.Context) {
 		return
 	}
 	defer tx.Rollback(ctx)
-	var trip, driver, status string
+	var trip, driver, status, riderName string
 	var revision int64
-	err = tx.QueryRow(ctx, `SELECT t.id::text,t.driver_id::text,t.revision,b.status FROM interstate_trips t JOIN interstate_bookings b ON b.trip_id=t.id WHERE b.id=$1::uuid AND b.rider_id=$2::uuid FOR UPDATE OF t`, c.Param("bookingID"), riderAccountOwner(c)).Scan(&trip, &driver, &revision, &status)
+	err = tx.QueryRow(ctx, `SELECT t.id::text,t.driver_id::text,t.revision,b.status,b.name FROM interstate_trips t JOIN interstate_bookings b ON b.trip_id=t.id WHERE b.id=$1::uuid AND b.rider_id=$2::uuid FOR UPDATE OF t`, c.Param("bookingID"), riderAccountOwner(c)).Scan(&trip, &driver, &revision, &status, &riderName)
 	if err == nil && status != "requested" && status != "removed" {
 		driverError(c, 409, "interstate_request_answered", "This request has already been answered.")
 		return
@@ -287,7 +292,7 @@ func (a *interstateAPI) withdrawRequest(c *gin.Context) {
 		_, err = tx.Exec(ctx, `UPDATE interstate_trips SET revision=revision+1 WHERE id=$1::uuid`, trip)
 	}
 	if err == nil {
-		err = interstateDriverEvent(ctx, tx, driver, trip, revision+1, "withdrawn")
+		err = interstateDriverEvent(ctx, tx, driver, trip, revision+1, "withdrawn", gin.H{"bookingId": c.Param("bookingID"), "previousStatus": status, "riderName": riderName})
 	}
 	if err == nil {
 		err = tx.Commit(ctx)
@@ -378,13 +383,13 @@ func (a *interstateAPI) cancelSeat(c *gin.Context) {
 		return
 	}
 	defer tx.Rollback(ctx)
-	var trip, driver, status, tripStatus string
+	var trip, driver, status, tripStatus, riderName string
 	var revision int64
 	var depart time.Time
 	var boarded bool
-	err = tx.QueryRow(ctx, `SELECT t.id::text,t.driver_id::text,t.revision,t.status,t.depart_at,b.status,b.boarded_at IS NOT NULL
+	err = tx.QueryRow(ctx, `SELECT t.id::text,t.driver_id::text,t.revision,t.status,t.depart_at,b.status,b.boarded_at IS NOT NULL,b.name
  FROM interstate_trips t JOIN interstate_bookings b ON b.trip_id=t.id
- WHERE b.id=$1::uuid AND b.rider_id=$2::uuid FOR UPDATE OF t`, c.Param("bookingID"), riderAccountOwner(c)).Scan(&trip, &driver, &revision, &tripStatus, &depart, &status, &boarded)
+ WHERE b.id=$1::uuid AND b.rider_id=$2::uuid FOR UPDATE OF t`, c.Param("bookingID"), riderAccountOwner(c)).Scan(&trip, &driver, &revision, &tripStatus, &depart, &status, &boarded, &riderName)
 	if errors.Is(err, pgx.ErrNoRows) {
 		driverError(c, 404, "interstate_booking_not_found", "This booking was not found.")
 		return
@@ -406,7 +411,7 @@ func (a *interstateAPI) cancelSeat(c *gin.Context) {
 		_, err = tx.Exec(ctx, `UPDATE interstate_trips SET revision=revision+1 WHERE id=$1::uuid`, trip)
 	}
 	if err == nil {
-		err = interstateDriverEvent(ctx, tx, driver, trip, revision+1, "withdrawn")
+		err = interstateDriverEvent(ctx, tx, driver, trip, revision+1, "withdrawn", gin.H{"bookingId": c.Param("bookingID"), "previousStatus": status, "riderName": riderName})
 	}
 	if err == nil {
 		err = notifyInterstateRiders(ctx, tx, trip, revision+1, c.Param("bookingID"), "removed", "Your interstate seat was cancelled", "Your seat has been released. You can choose another trip.")

@@ -274,6 +274,25 @@ func (s *Service) Act(ctx context.Context, actor, id string, a Action) error {
 		}
 		next = "cancelled"
 		terminal = true
+	case "cancel_pickup":
+		// A driver at pickup who has reported a problem with the package or
+		// sender ends the job instead of waiting on the sender. The package was
+		// never collected, so it is a cancellation, not a return.
+		if !isDriver || stage != "searching" || tripstatus != "arrived" {
+			return fail(409, "delivery_action_unavailable")
+		}
+		if len(strings.TrimSpace(a.Reason)) < 3 {
+			return fail(400, "delivery_issue_reason_required")
+		}
+		var reported bool
+		if e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM delivery_issues WHERE trip_id=$1::uuid AND actor_id=$2::uuid)`, id, actor).Scan(&reported); e != nil {
+			return e
+		}
+		if !reported {
+			return fail(409, "delivery_issue_required")
+		}
+		next = "cancelled"
+		terminal = true
 	case "issue":
 		if len(strings.TrimSpace(a.Reason)) < 3 {
 			return fail(400, "delivery_issue_reason_required")

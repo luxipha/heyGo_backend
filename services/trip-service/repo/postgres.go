@@ -28,6 +28,11 @@ import (
 type postgresTripRepo struct{ pool *pgxpool.Pool }
 
 var ErrOfferNotActive = errors.New("driver is not the active assignee for trip")
+
+// ErrScheduledStartTooEarly: a scheduled trip cannot start before its pickup
+// time. Not retryable — a redelivered early start must not start the trip
+// later without the driver asking again.
+var ErrScheduledStartTooEarly = errors.New("scheduled trip cannot start before its pickup time")
 var ErrFareExpired = errors.New("fare_expired")
 var ErrFareForeign = errors.New("fare_foreign")
 var ErrFareInvalid = errors.New("fare_invalid")
@@ -445,6 +450,15 @@ func (r *postgresTripRepo) Start(ctx context.Context, tripID, actorID string) (*
 	trip, err := r.GetByID(ctx, tripID)
 	if err != nil {
 		return nil, false, err
+	}
+	if result.RowsAffected() == 0 && trip.Status != "started" && trip.Driver != nil && trip.Driver.Id == actorID && (trip.Status == "accepted" || trip.Status == "arrived") {
+		var early bool
+		if err := r.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM scheduled_rides WHERE trip_id=$1::uuid AND pickup_at>NOW())`, tripID).Scan(&early); err != nil {
+			return nil, false, err
+		}
+		if early {
+			return nil, false, ErrScheduledStartTooEarly
+		}
 	}
 	if trip.Driver == nil || trip.Driver.Id != actorID || (result.RowsAffected() == 0 && trip.Status != "started") {
 		return nil, false, fmt.Errorf("trip cannot be started by this user")

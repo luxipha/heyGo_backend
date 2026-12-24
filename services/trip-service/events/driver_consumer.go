@@ -83,6 +83,12 @@ func (dc *DriverConsumer) handleLifecycle(ctx context.Context, command string, p
 		return err
 	case contracts.TripCmdStart:
 		_, _, err := dc.svc.StartTrip(ctx, p.TripID, p.ActorID)
+		if errors.Is(err, repo.ErrScheduledStartTooEarly) {
+			// Drop instead of retrying: a redelivery after pickup time would
+			// start the trip without the driver asking again.
+			logs.L().Warnw("Scheduled trip start refused before pickup time", "tripID", p.TripID, "driverID", p.ActorID)
+			return nil
+		}
 		return err
 	case contracts.TripCmdComplete:
 		_, _, err := dc.svc.CompleteTrip(ctx, p.TripID, p.ActorID)

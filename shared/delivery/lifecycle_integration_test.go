@@ -1191,3 +1191,50 @@ func TestCommissionUsesNegativeFloor(t *testing.T) {
 		t.Fatal("partner at the floor still eligible")
 	}
 }
+
+func TestDriverCancelsPickupOnlyAfterReportingIssue(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	id := f.book(t)
+	f.assign(t, id)
+	code := func(e error) string {
+		var p *Problem
+		if errors.As(e, &p) {
+			return p.Code
+		}
+		return fmt.Sprint(e)
+	}
+	cancelPickup := func(actor string) error {
+		a := action(t, f, id, actor, "cancel_pickup", "", "", 0)
+		a.Reason = "Refuse collection"
+		return f.s.Act(ctx, actor, id, a)
+	}
+	if e := cancelPickup(f.driver); code(e) != "delivery_action_unavailable" {
+		t.Fatalf("cancelled before arrival: %v", e)
+	}
+	if e := f.s.Act(ctx, f.driver, id, action(t, f, id, f.driver, "arrive", "", "", 0)); e != nil {
+		t.Fatal(e)
+	}
+	if e := cancelPickup(f.driver); code(e) != "delivery_issue_required" {
+		t.Fatalf("cancelled without a reported issue: %v", e)
+	}
+	issue := action(t, f, id, f.driver, "issue", "", "", 0)
+	issue.Reason = "Refuse collection"
+	if e := f.s.Act(ctx, f.driver, id, issue); e != nil {
+		t.Fatal(e)
+	}
+	if e := cancelPickup(f.owner); code(e) != "delivery_action_unavailable" {
+		t.Fatalf("sender used the driver action: %v", e)
+	}
+	if e := cancelPickup(f.driver); e != nil {
+		t.Fatal(e)
+	}
+	v, e := f.s.Get(ctx, f.owner, id)
+	if e != nil || v.Stage != "cancelled" {
+		t.Fatalf("after driver cancel %+v %v", v, e)
+	}
+	var status, reason string
+	if e = f.p.QueryRow(ctx, `SELECT status,cancellation_reason FROM trips WHERE id=$1::uuid`, id).Scan(&status, &reason); e != nil || status != "cancelled" || reason != "Refuse collection" {
+		t.Fatalf("trip %q %q %v", status, reason, e)
+	}
+}

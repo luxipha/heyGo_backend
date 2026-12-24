@@ -428,6 +428,9 @@ func TestInterstateTripsAgainstDatabase(t *testing.T) {
 	withdrawn := request(o.ID, chidi, 1)
 	call("DELETE", "/rider/interstate/requests/"+withdrawn, ngozi, nil, 404)
 	call("DELETE", "/rider/interstate/requests/"+withdrawn, chidi, nil, 200)
+	if count(`SELECT COUNT(*) FROM driver_notifications WHERE driver_id=$1::uuid AND data->>'bookingId'=$2 AND data->>'previousStatus'='requested' AND COALESCE(data->>'riderName','')<>''`, other, withdrawn) != 1 {
+		t.Fatal("withdrawal card context missing")
+	}
 	if count(`SELECT COUNT(*) FROM driver_notifications WHERE driver_id=$1::uuid AND title='Interstate booking cancelled' AND data->>'tripId'=$2 AND data->>'eventType'='interstate.event.withdrawn'`, other, o.ID) != 1 {
 		t.Fatal("Driver withdrawal notification missing or wrong destination")
 	}
@@ -444,6 +447,9 @@ func TestInterstateTripsAgainstDatabase(t *testing.T) {
 	call("GET", "/rider/interstate/seats/"+cancelID+"/contact", chidi, nil, 200)
 	call("POST", "/rider/interstate/seats/"+cancelID+"/cancel", chidi, map[string]any{"reason": "unsupported"}, 400)
 	call("POST", "/rider/interstate/seats/"+cancelID+"/cancel", chidi, map[string]any{"reason": "Plans changed"}, 200)
+	if count(`SELECT COUNT(*) FROM driver_notifications WHERE driver_id=$1::uuid AND data->>'bookingId'=$2 AND data->>'previousStatus'='confirmed' AND COALESCE(data->>'riderName','')<>''`, other, cancelID) != 1 {
+		t.Fatal("confirmed cancellation card context missing")
+	}
 	if count(`SELECT COUNT(*) FROM interstate_bookings WHERE id=$1::uuid AND cancellation_reason='Plans changed'`, cancelID) != 1 {
 		t.Fatal("cancellation reason not persisted")
 	}

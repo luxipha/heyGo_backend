@@ -134,6 +134,11 @@ func notificationForDriverEvent(kind string, raw json.RawMessage) *InboxNotifica
 		}
 		return makeMessage("trip", "New message from your rider", "Open your trip conversation to read the message.")
 	case contracts.DriverCmdTripRequest:
+		if trip, ok := data["trip"].(map[string]any); ok {
+			if _, delivery := trip["delivery"].(map[string]any); delivery {
+				return makeMessage("dispatch", "New delivery request", "A package is ready for pickup. Open HeyGo to review the offer.")
+			}
+		}
 		return makeMessage("dispatch", "New ride request", "A rider has requested a trip. Open HeyGo to review the offer.")
 	case contracts.TripEventDriverAssigned:
 		return makeMessage("trip", "Trip assigned", "You have been assigned a trip.")

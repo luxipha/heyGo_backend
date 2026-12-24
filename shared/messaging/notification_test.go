@@ -25,6 +25,19 @@ func TestNotificationForDriverBusinessEvents(t *testing.T) {
 	}
 }
 
+func TestDriverOfferNotificationDistinguishesPackageFromPassenger(t *testing.T) {
+	for _, test := range []struct{ raw, title string }{
+		{`{"trip":{"id":"package","delivery":{"status":"searching"}}}`, "New delivery request"},
+		{`{"trip":{"id":"ride"}}`, "New ride request"},
+		{`{"trip":{"id":"ride","delivery":null}}`, "New ride request"},
+	} {
+		got := notificationForDriverEvent(contracts.DriverCmdTripRequest, json.RawMessage(test.raw))
+		if got == nil || got.Title != test.title || got.Type != "dispatch" {
+			t.Fatalf("offer %s produced %+v", test.raw, got)
+		}
+	}
+}
+
 func TestNotificationForSupportReply(t *testing.T) {
 	got := notificationForDriverEvent("support.message.created", json.RawMessage(`{"caseId":"c","senderKind":"staff","audience":"driver"}`))
 	if got == nil || got.Type != "support" || got.Title != "New reply from HeyGo Support" {

@@ -224,7 +224,13 @@ func driversWSHandler(ctx *gin.Context, bus *pubsub.Client, connManager *messagi
 				WHERE EXCLUDED.recorded_at>driver_live_locations.recorded_at AND EXISTS(SELECT 1 FROM driver_socket_sessions WHERE driver_id=$1::UUID AND session_id=$5::UUID AND expires_at>NOW())
  RETURNING recorded_at`, driverID, location.Location.Latitude, location.Location.Longitude, capturedAt, sessionID).Scan(&recordedAt); err != nil {
 				_ = locationTx.Rollback(ctx.Request.Context())
-				logs.L().Errorw("failed to persist driver location", "driverID", driverID, "error", err)
+				if errors.Is(err, pgx.ErrNoRows) {
+					// Expected: a repeated reading (not newer than the stored
+					// one) or an expired socket session. Nothing to persist.
+					logs.L().Debugw("driver location not newer or session expired", "driverID", driverID)
+				} else {
+					logs.L().Errorw("failed to persist driver location", "driverID", driverID, "error", err)
+				}
 				continue
 			}
 			if err := appendRiderLocationAndRefreshMarket(ctx.Request.Context(), locationTx, driverID, recordedAt, location.Location.Latitude, location.Location.Longitude, location.RecordedAt != nil); err != nil {

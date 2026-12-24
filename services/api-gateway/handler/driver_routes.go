@@ -47,7 +47,8 @@ func (a *driverAPI) route(ctx *gin.Context) {
 		return
 	}
 	router := geo.DatabaseRoutes{Pool: a.pool}
-	result, err := router.Route(ctx.Request.Context(), geo.Coordinate{Latitude: body.Origin.Latitude, Longitude: body.Origin.Longitude}, geo.Coordinate{Latitude: body.Destination.Latitude, Longitude: body.Destination.Longitude})
+	// A driver already at the pickup gets a zero-length route, not an error.
+	result, err := router.RouteAllowZero(ctx.Request.Context(), geo.Coordinate{Latitude: body.Origin.Latitude, Longitude: body.Origin.Longitude}, geo.Coordinate{Latitude: body.Destination.Latitude, Longitude: body.Destination.Longitude})
 	if err != nil {
 		driverError(ctx, http.StatusBadGateway, "route_unavailable", "Routing service is unavailable")
 		return

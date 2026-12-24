@@ -1,13 +1,35 @@
 package handler
 
 import (
+	"context"
 	"errors"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/luxipha/heyGo_backend/shared/geo"
 )
+
+func TestScheduledReadinessAcceptsValidatedZeroRoadRoute(t *testing.T) {
+	payload := `{"code":"Ok","routes":[{"distance":0,"duration":0,"geometry":{"coordinates":[[3.351816,6.601958],[3.351816,6.601958]]}}],"waypoints":[{"location":[3.351816,6.601958]},{"location":[3.351816,6.601958]}]}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(payload)) }))
+	defer server.Close()
+	router := &geo.OSRM{Endpoint: server.URL, Client: server.Client()}
+	point := geo.Coordinate{Latitude: 6.6018, Longitude: 3.3515}
+	now := time.Now()
+	route, err := scheduledReadinessRoute(context.Background(), router, point, point)
+	if !scheduledPickupReachable(route, err, now, now.Add(time.Hour)) {
+		t.Fatalf("driver already at pickup was rejected: %v", err)
+	}
+	// A routing failure still blocks check-in; proximity does not invent a route.
+	payload = `{"code":"NoRoute","routes":[]}`
+	route, err = scheduledReadinessRoute(context.Background(), router, point, point)
+	if scheduledPickupReachable(route, err, now, now.Add(time.Hour)) {
+		t.Fatal("provider failure was treated as a reachable pickup")
+	}
+}
 
 func TestScheduledPickupReachable(t *testing.T) {
 	now := time.Date(2026, 12, 9, 13, 0, 0, 0, time.UTC)

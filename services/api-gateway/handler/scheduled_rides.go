@@ -82,6 +82,37 @@ func scheduledPickupReachable(route *geo.RouteResponse, err error, now, pickupAt
 	return !now.Add(time.Duration(d*float64(time.Second)) + 5*time.Minute).After(pickupAt)
 }
 
+func scheduledReadinessRoute(ctx context.Context, router geo.RouteService, origin, pickup geo.Coordinate) (*geo.RouteResponse, error) {
+	if zeroRouter, ok := router.(interface {
+		RouteAllowZero(context.Context, geo.Coordinate, geo.Coordinate) (*geo.RouteResponse, error)
+	}); ok {
+		return zeroRouter.RouteAllowZero(ctx, origin, pickup)
+	}
+	return router.Route(ctx, origin, pickup)
+}
+
+// scheduledReadyRefused explains a refused check-in instead of a bare 404:
+// the booking exists but the driver is offline, or check-in is not open.
+func scheduledReadyRefused(c *gin.Context, pool *pgxpool.Pool, id, driverID string) {
+	var open, inWindow, online bool
+	e := pool.QueryRow(c.Request.Context(), `SELECT true,NOW()>=s.readiness_at AND NOW()<s.dispatch_at,
+		d.online_requested AND EXISTS(SELECT 1 FROM driver_socket_sessions ds WHERE ds.driver_id=d.id AND ds.expires_at>NOW())
+		AND EXISTS(SELECT 1 FROM driver_live_locations l WHERE l.driver_id=d.id AND l.recorded_at>=NOW()-INTERVAL '2 minutes')
+		FROM scheduled_rides s JOIN drivers d ON d.id=s.driver_id WHERE s.id=$1::uuid AND s.driver_id=$2::uuid AND s.status='reserved'`, id, driverID).Scan(&open, &inWindow, &online)
+	switch {
+	case e != nil && !errors.Is(e, pgx.ErrNoRows):
+		scheduleFail(c, e)
+	case !open:
+		scheduleFail(c, pgx.ErrNoRows)
+	case !inWindow:
+		driverError(c, 409, "check_in_not_open", "Check-in is not open for this ride right now. Refresh the booking to see when it opens.")
+	case !online:
+		driverError(c, 409, "go_online_required", "Go online with location on, then check in.")
+	default:
+		scheduleFail(c, errors.New("not eligible"))
+	}
+}
+
 func scheduleFail(c *gin.Context, e error) {
 	if errors.Is(e, pgx.ErrNoRows) {
 		driverError(c, 404, "schedule_not_found", "Scheduled ride was not found")
@@ -493,13 +524,17 @@ func (a *scheduledAPI) ready(c *gin.Context) {
 	var origin, pickup geo.Coordinate
 	var at time.Time
 	e := a.pool.QueryRow(ctx, `SELECT ST_Y(l.location::geometry),ST_X(l.location::geometry),ST_Y(f.pickup::geometry),ST_X(f.pickup::geometry),s.pickup_at FROM scheduled_rides s JOIN ride_fares f ON f.id=s.fare_id JOIN drivers d ON d.id=s.driver_id JOIN driver_live_locations l ON l.driver_id=d.id JOIN driver_eligibility e ON e.driver_id=d.id WHERE s.id=$1::uuid AND s.driver_id=$2::uuid AND s.status='reserved' AND NOW()>=s.readiness_at AND NOW()<s.dispatch_at AND scheduled_offer_eligible(d.id,s.id) AND d.online_requested AND (d.status='available' AND d.available OR d.status='on_trip') AND driver_stack_allows(d.id,s.id) AND e.eligible_to_drive AND l.recorded_at>=NOW()-INTERVAL '2 minutes' AND l.recorded_at<=NOW()+INTERVAL '10 seconds' AND EXISTS(SELECT 1 FROM driver_socket_sessions ds WHERE ds.driver_id=d.id AND ds.expires_at>NOW())`, id, u.ID).Scan(&origin.Latitude, &origin.Longitude, &pickup.Latitude, &pickup.Longitude, &at)
+	if errors.Is(e, pgx.ErrNoRows) {
+		scheduledReadyRefused(c, a.pool, id, u.ID)
+		return
+	}
 	if e != nil {
 		scheduleFail(c, e)
 		return
 	}
 	routeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	route, e := a.router.Route(routeCtx, origin, pickup)
+	route, e := scheduledReadinessRoute(routeCtx, a.router, origin, pickup)
 	if !scheduledPickupReachable(route, e, time.Now(), at) {
 		driverError(c, 409, "cannot_reach_pickup", "A fresh road-route estimate must allow arrival before pickup. Go online nearby and try again.")
 		return

@@ -269,12 +269,18 @@ func RunNotificationPushJobsOnce(ctx context.Context, pool *pgxpool.Pool, limit 
 }
 
 func runNotificationPushWorker(ctx context.Context, pool *pgxpool.Pool, sender *fcmSender) {
+	runNotificationPushWorkerWithClaim(ctx, pool, sender, claimAnyPushDelivery)
+}
+
+// The claim boundary lets device QA exercise polling and delivery without
+// making unrelated queued notifications eligible for an outbound send.
+func runNotificationPushWorkerWithClaim(ctx context.Context, pool *pgxpool.Pool, sender *fcmSender, claim func(context.Context, *pgxpool.Pool, int) (*pendingPushDelivery, error)) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	turn := 0
 	for {
 		for {
-			job, err := claimAnyPushDelivery(ctx, pool, turn)
+			job, err := claim(ctx, pool, turn)
 			turn = (turn + 1) % 6
 			if err != nil {
 				logs.L().Warnw("failed to claim FCM delivery job", "error", err)

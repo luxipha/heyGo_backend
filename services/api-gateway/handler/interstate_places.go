@@ -53,6 +53,38 @@ func (a *interstateAPI) cityArea(ctx context.Context, city string) (interstateCi
 	}
 	return interstateCityArea{}, &interstateProblem{400, "invalid_interstate_city", "Choose a Nigerian city from the search results."}
 }
+
+// meetingPoint resolves the map place the Driver chose. When no place was
+// chosen (the map search found nothing or was unavailable), it accepts the
+// spot the Driver typed; that point has no map place and is not saved to the
+// Driver's previously used places.
+func (a *interstateAPI) meetingPoint(ctx context.Context, city, id, typed, area string) (agent.Place, error) {
+	if strings.TrimSpace(id) == "" {
+		typed = strings.TrimSpace(typed)
+		if !validInterstatePoint(typed) {
+			return agent.Place{}, &interstateProblem{400, "invalid_interstate_points", "Add a pickup and drop-off point riders can find."}
+		}
+		area = strings.TrimSpace(area)
+		if len([]rune(area)) > 120 {
+			area = string([]rune(area)[:120])
+		}
+		return agent.Place{Name: typed, Address: area}, nil
+	}
+	return a.resolvePoint(ctx, city, id)
+}
+
+// interstatePlaceJSON is the stored map place, or NULL for a typed point.
+func interstatePlaceJSON(p agent.Place) any {
+	if p.ID == "" {
+		return nil
+	}
+	raw, err := json.Marshal(p)
+	if err != nil {
+		return nil
+	}
+	return raw
+}
+
 func (a *interstateAPI) resolvePoint(ctx context.Context, city, id string) (agent.Place, error) {
 	var p agent.Place
 	if id == "" || len(id) > 256 {
@@ -195,6 +227,9 @@ func (a *interstateAPI) resolvePlacePoint(c *gin.Context) {
 	heroData(c, p)
 }
 func saveInterstatePlace(ctx context.Context, tx pgx.Tx, driver, city string, p agent.Place) error {
+	if p.ID == "" {
+		return nil
+	}
 	raw, err := json.Marshal(p)
 	if err != nil {
 		return err

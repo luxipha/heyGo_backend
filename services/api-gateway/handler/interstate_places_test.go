@@ -61,3 +61,30 @@ func TestInterstateCustomCityRequiresVerifiedNigerianState(t *testing.T) {
 		t.Fatal("non-Nigerian city accepted")
 	}
 }
+
+func TestInterstateTypedMeetingPointFallback(t *testing.T) {
+	resolved := false
+	a := interstateAPI{resolvePlace: func(context.Context, string) (agent.Place, error) {
+		resolved = true
+		return agent.Place{}, &interstateProblem{503, "interstate_places_unavailable", "down"}
+	}}
+	p, err := a.meetingPoint(context.Background(), "Lagos", "", "  Ojota park, gate 2 ", " Ojota ")
+	if err != nil || p.Name != "Ojota park, gate 2" || p.Address != "Ojota" || p.ID != "" {
+		t.Fatalf("typed point: %+v %v", p, err)
+	}
+	if resolved {
+		t.Fatal("typed point should not call the map provider")
+	}
+	if interstatePlaceJSON(p) != nil {
+		t.Fatal("typed point must be stored without a map place")
+	}
+	if _, err = a.meetingPoint(context.Background(), "Lagos", "", " x ", ""); err == nil {
+		t.Fatal("one-character typed point accepted")
+	}
+	if _, err = a.meetingPoint(context.Background(), "Lagos", "chosen", "Ojota", ""); err == nil || !resolved {
+		t.Fatal("chosen map place must still be verified")
+	}
+	if interstatePlaceJSON(agent.Place{ID: "verified", Name: "Gate"}) == nil {
+		t.Fatal("verified place must be stored")
+	}
+}

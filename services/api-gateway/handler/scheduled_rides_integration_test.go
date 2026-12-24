@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http/httptest"
 	"os"
@@ -286,8 +287,8 @@ func TestScheduledLocalBookingAndRecovery(t *testing.T) {
 	// Move the test clock window through readiness, then durable dispatch.
 	exec(`UPDATE scheduled_rides SET readiness_at=NOW()-INTERVAL '1 minute',dispatch_at=NOW()+INTERVAL '5 minutes',pickup_at=NOW()+INTERVAL '35 minutes',ends_at=NOW()+INTERVAL '60 minutes' WHERE id=$1::uuid`, booking)
 	exec(`UPDATE driver_live_locations SET recorded_at=NOW()-INTERVAL '5 minutes' WHERE driver_id=$1::uuid`, winner)
-	if w = call(winner, "POST", "/test/"+booking+"/ready", `{}`); w.Code != 404 {
-		t.Fatal("stale readiness", w.Body.String())
+	if w = call(winner, "POST", "/test/"+booking+"/ready", `{}`); w.Code != 409 || !strings.Contains(w.Body.String(), "go_online_required") {
+		t.Fatal("stale readiness must ask the driver to go online", w.Code, w.Body.String())
 	}
 	exec(`UPDATE driver_live_locations SET recorded_at=NOW() WHERE driver_id=$1::uuid`, winner)
 	if w = call(winner, "POST", "/test/"+booking+"/ready", `{}`); w.Code != 200 {
@@ -356,8 +357,8 @@ func TestScheduledLocalBookingAndRecovery(t *testing.T) {
 	if w = call(winner, "POST", "/test/no-show/"+tripID, `{}`); w.Code != 409 {
 		t.Fatal("early no-show claim", w.Body.String())
 	}
-	if _, changed, e := repository.Start(ctx, tripID, winner); e == nil || changed {
-		t.Fatal("scheduled ride started before pickup", e)
+	if _, changed, e := repository.Start(ctx, tripID, winner); !errors.Is(e, triprepo.ErrScheduledStartTooEarly) || changed {
+		t.Fatal("scheduled ride started before pickup must report the pickup-time refusal", e)
 	}
 	exec(`UPDATE trips SET status='cancelled',cancellation_reason='test' WHERE id=$1::uuid`, tripID)
 	if e = pool.QueryRow(ctx, `SELECT status FROM scheduled_rides WHERE id=$1::uuid`, booking).Scan(&state); e != nil || state != "unfulfilled" {

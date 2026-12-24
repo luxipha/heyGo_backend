@@ -6,6 +6,7 @@ import (
 	"crypto/rsa"
 	"encoding/json"
 	"errors"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/oauth2"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,22 @@ import (
 	"testing"
 	"time"
 )
+
+func TestNotificationPushWorkerPollsAgainAfterEmptyQueue(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	calls := 0
+	runNotificationPushWorkerWithClaim(ctx, nil, nil, func(context.Context, *pgxpool.Pool, int) (*pendingPushDelivery, error) {
+		calls++
+		if calls == 2 {
+			cancel()
+		}
+		return nil, nil
+	})
+	if calls != 2 || !errors.Is(ctx.Err(), context.Canceled) {
+		t.Fatalf("empty queue did not resume polling: calls=%d err=%v", calls, ctx.Err())
+	}
+}
 
 func TestFCMSenderOAuthAndDelivery(t *testing.T) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)

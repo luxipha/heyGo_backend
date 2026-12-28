@@ -38,7 +38,7 @@ func (a *adminAPI) partnerSummary(ctx *gin.Context) {
 			AND COALESCE(l.recorded_at>$1::TIMESTAMPTZ-INTERVAL '30 seconds',FALSE) AS online_current,
 			CASE WHEN docs.approved_count<docs.required_count THEN 'missing' WHEN docs.next_expiry<=$1 THEN 'expired'
 				WHEN docs.next_expiry<=$1::TIMESTAMPTZ+INTERVAL '30 days' THEN 'within_30_days' ELSE 'valid' END AS expiry_band
-		FROM driver_profiles p
+		FROM driver_profiles p JOIN users u ON u.id=p.driver_id AND u.active AND 'driver'=ANY(u.roles)
 		LEFT JOIN drivers d ON d.id=p.driver_id
 		LEFT JOIN driver_live_locations l ON l.driver_id=p.driver_id
 		LEFT JOIN driver_operating_accounts a ON a.driver_id=p.driver_id
@@ -158,7 +158,7 @@ func (a *adminAPI) listPartners(ctx *gin.Context) {
 			CASE WHEN a.driver_id IS NULL THEN 'missing' WHEN a.balance_kobo<0 THEN 'negative' WHEN a.balance_kobo=0 THEN 'zero' ELSE 'positive' END AS balance_band,
 			CASE WHEN docs.approved_count<docs.required_count THEN 'missing' WHEN docs.next_expiry<=$1 THEN 'expired'
 				WHEN docs.next_expiry<=$1::TIMESTAMPTZ+INTERVAL '30 days' THEN 'within_30_days' ELSE 'valid' END AS expiry_band
-		FROM driver_profiles p JOIN users u ON u.id=p.driver_id
+		FROM driver_profiles p JOIN users u ON u.id=p.driver_id AND u.active AND 'driver'=ANY(u.roles)
 			LEFT JOIN drivers d ON d.id=p.driver_id
 			LEFT JOIN driver_vehicles v ON v.driver_id=p.driver_id
 			LEFT JOIN logistics_partner_profiles lp ON lp.driver_id=p.driver_id

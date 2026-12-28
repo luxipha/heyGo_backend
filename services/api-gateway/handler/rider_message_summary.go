@@ -18,7 +18,10 @@ const riderMessageSummarySQL = `WITH eligible AS MATERIALIZED (
  SELECT t.id,t.status,t.assigned_driver_id,
  CASE WHEN t.status='completed' THEN COALESCE(t.completed_at,t.updated_at)
  WHEN t.status='cancelled' THEN COALESCE(t.cancelled_at,t.updated_at) END ended_at,
- COALESCE(NULLIF(d.name,''),'Your driver') driver_name,f.package_slug
+ COALESCE(NULLIF(BTRIM(d.name),''),
+ (SELECT NULLIF(BTRIM(CONCAT_WS(' ',ip.first_name,ip.last_name)),'') FROM driver_identity_profiles ip JOIN driver_profiles p ON p.driver_id=ip.driver_id WHERE ip.driver_id=d.id AND p.manual_verification_status='approved'),
+ (SELECT NULLIF(BTRIM(p.display_name),'') FROM driver_profiles p WHERE p.driver_id=d.id),
+ 'Your driver') driver_name,f.package_slug
  FROM trips t JOIN ride_fares f ON f.id=t.ride_fare_id LEFT JOIN drivers d ON d.id=t.assigned_driver_id
  WHERE t.rider_id=$1::uuid AND t.assigned_driver_id IS NOT NULL
  AND (t.status IN ('accepted','arrived','started') OR

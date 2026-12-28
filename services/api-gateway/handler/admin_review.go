@@ -38,6 +38,7 @@ func registerAdminReviewRoutes(group *gin.RouterGroup, a *adminAPI) {
 	group.POST("/drivers/:driverID/verified-legal-name", a.requireCSRF, a.recordVerifiedLegalName)
 	group.PATCH("/drivers/:driverID/profile", a.requireCSRF, a.updateDriverProfile)
 	group.PUT("/drivers/:driverID/identity", a.requireCSRF, a.updateDriverIdentity)
+	group.PUT("/drivers/:driverID/picture", a.requireCSRF, a.replaceDriverPicture)
 	group.PUT("/drivers/:driverID/vehicle", a.requireCSRF, withVehicleScope(a.pool, a.updateDriverVehicle))
 	group.POST("/drivers/:driverID/manual-verification", a.requireCSRF, a.reviewManualIdentity)
 	group.PUT("/drivers/:driverID/identity/face-match", a.requireCSRF, a.recordFaceMatch)

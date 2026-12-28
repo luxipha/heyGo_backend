@@ -88,8 +88,8 @@ func (o *OSRM) Route(ctx context.Context, a, b Coordinate) (*RouteResponse, erro
 	return o.route(ctx, a, b, false)
 }
 
-// RouteAllowZero accepts provider-rounded zero time only for a validated
-// sub-metre snapped road segment. Ordinary route callers remain strict.
+// RouteAllowZero accepts rounded zero distance or time only for a validated
+// sub-metre, at-most-one-second snapped segment. Ordinary callers stay strict.
 func (o *OSRM) RouteAllowZero(ctx context.Context, a, b Coordinate) (*RouteResponse, error) {
 	return o.route(ctx, a, b, true)
 }
@@ -145,7 +145,7 @@ func (o *OSRM) route(ctx context.Context, a, b Coordinate, allowZero bool) (*Rou
 		return nil, errors.New("missing route measurements")
 	}
 	distance, duration := *w.Distance, *w.Duration
-	zeroTime := allowZero && duration == 0 && validZeroTimeOSRM(distance, w.Geometry.Coordinates, func() [][]float64 {
+	zeroTime := allowZero && (distance == 0 || duration == 0) && validZeroTimeOSRM(distance, duration, w.Geometry.Coordinates, func() [][]float64 {
 		points := make([][]float64, len(wire.Waypoints))
 		for i, waypoint := range wire.Waypoints {
 			points[i] = waypoint.Location
@@ -172,10 +172,10 @@ func (o *OSRM) route(ctx context.Context, a, b Coordinate, allowZero bool) (*Rou
 	return &RouteResponse{Routes: []Route{r}, Provider: "osrm"}, nil
 }
 
-func validZeroTimeOSRM(distance float64, geometry, snapped [][]float64) bool {
+func validZeroTimeOSRM(distance, duration float64, geometry, snapped [][]float64) bool {
 	// OSRM rounds metres/time in its response; this opt-in is bounded to a
 	// sub-metre segment, not an arbitrary short trip or a provider failure.
-	if math.IsNaN(distance) || math.IsInf(distance, 0) || distance < 0 || distance >= 1 || len(geometry) < 2 || len(snapped) != 2 {
+	if math.IsNaN(duration) || math.IsInf(duration, 0) || duration < 0 || duration > 1 || math.IsNaN(distance) || math.IsInf(distance, 0) || distance < 0 || distance >= 1 || len(geometry) < 2 || len(snapped) != 2 {
 		return false
 	}
 	for _, point := range append(append([][]float64{}, geometry...), snapped...) {

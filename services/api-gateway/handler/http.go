@@ -425,7 +425,20 @@ func previewTripHandler(ctx *gin.Context, pool *pgxpool.Pool) {
 				return
 			}
 			payload.Pickup = point
-			pickupMeta = map[string]any{"provider": "trip_history", "name": "Previous pickup", "sourceTripId": previous.ID, "location": point}
+			// Keep the earlier trip's place name so the rebooked trip (and
+			// every later rebook of it) reads "Allen Avenue", not a label.
+			pickupName, pickupAddress := "Previous pickup", ""
+			var earlier struct {
+				Name    string `json:"name"`
+				Address string `json:"address"`
+			}
+			if json.Unmarshal(previous.PickupPlace, &earlier) == nil && strings.TrimSpace(earlier.Name) != "" && earlier.Name != "Previous pickup" {
+				pickupName, pickupAddress = strings.TrimSpace(earlier.Name), strings.TrimSpace(earlier.Address)
+			}
+			pickupMeta = map[string]any{"provider": "trip_history", "name": pickupName, "sourceTripId": previous.ID, "location": point}
+			if pickupAddress != "" {
+				pickupMeta.(map[string]any)["address"] = pickupAddress
+			}
 		}
 		if payload.PickupPlaceID != "" {
 			reply, err := callRideAgent(ctx.Request.Context(), agent.Request{SchemaVersion: 1, PlaceID: payload.PickupPlaceID})

@@ -12,6 +12,7 @@ import (
 	"io"
 	"io/fs"
 	"mime"
+	"os"
 	"path"
 	"strings"
 	"time"
@@ -65,6 +66,19 @@ func registerDeliveryTrackingWeb(public *gin.Engine, s deliveryStatusTracker, sh
 		c.Header("Cache-Control", "public, max-age=3600")
 		c.Header("X-Content-Type-Options", "nosniff")
 		c.Data(200, content, data)
+	})
+	// iOS universal links: a shared https://heygo.ng/t/<code> link opens the
+	// Rider app when installed (Associated Domains applinks:heygo.ng).
+	public.GET("/.well-known/apple-app-site-association", func(c *gin.Context) {
+		team := strings.TrimSpace(os.Getenv("HEYGO_IOS_TEAM_ID"))
+		if team == "" {
+			team = "G29CWV4R2C"
+		}
+		c.Header("Cache-Control", "public, max-age=3600")
+		c.JSON(200, gin.H{"applinks": gin.H{"details": []gin.H{{
+			"appIDs":     []string{team + ".ng.heygo.rider"},
+			"components": []gin.H{{"/": "/t/*", "comment": "Delivery tracking and Interstate trip links"}},
+		}}}})
 	})
 	public.GET("/t/:trackingCode", guard, func(c *gin.Context) {
 		c.Header("Cache-Control", "no-store")

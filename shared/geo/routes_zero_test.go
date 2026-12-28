@@ -29,7 +29,16 @@ func TestOSRMAmendmentAllowsValidatedRoundedZeroTimeOnly(t *testing.T) {
 	if _, e := router.RouteAllowZero(context.Background(), a, b); e != nil {
 		t.Fatal("valid provider zero distance/time rejected", e)
 	}
+	// Exact Ikeja navigation response: same snapped road point, 0 m / 0.1 s.
+	payload = `{"code":"Ok","routes":[{"distance":0,"duration":0.1,"geometry":{"coordinates":[[3.351816,6.601958],[3.351816,6.601958]]}}],"waypoints":[{"location":[3.351816,6.601958]},{"location":[3.351816,6.601958]}]}`
+	if _, e := router.Route(context.Background(), a, b); e == nil {
+		t.Fatal("ordinary routing accepted zero distance")
+	}
+	if _, e := router.RouteAllowZero(context.Background(), a, b); e != nil {
+		t.Fatal("valid provider-rounded zero distance rejected", e)
+	}
 	bad := []string{
+		strings.Replace(payload, `"duration":0.1`, `"duration":10`, 1),
 		strings.Replace(actual, `"distance":0.1,`, ``, 1),
 		strings.Replace(actual, `"duration":0,`, ``, 1),
 		`{"code":"NoRoute","routes":[]}`,

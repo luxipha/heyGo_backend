@@ -88,6 +88,7 @@ func registerRiderHomeRoutes(authenticated *gin.RouterGroup, pool *pgxpool.Pool,
 	}
 	rider := authenticated.Group("/rider", gatewayauth.RequireRole("rider"))
 	rider.GET("/trips/active", a.activeTrip)
+	rider.GET("/emergency-contacts", a.emergencyContacts)
 	rider.GET("/trips/:tripID", a.tripDetail)
 	rider.GET("/trips/:tripID/driver-contact", a.driverContact)
 	rider.GET("/availability", a.availability)
@@ -198,9 +199,11 @@ func (a *riderHomeAPI) tripDetail(ctx *gin.Context) {
 func (a *riderHomeAPI) availability(ctx *gin.Context) {
 	lat, errLat := strconv.ParseFloat(ctx.Query("latitude"), 64)
 	lng, errLng := strconv.ParseFloat(ctx.Query("longitude"), 64)
+	// packageSlug is optional: without it Home counts drivers available for
+	// any active ride type in the market (ride types are Admin-configured).
 	slug := ctx.Query("packageSlug")
-	if errLat != nil || errLng != nil || !validCoordinate(lat, lng) || slug == "" {
-		driverError(ctx, 400, "invalid_availability_query", "Coordinates and packageSlug are required")
+	if errLat != nil || errLng != nil || !validCoordinate(lat, lng) {
+		driverError(ctx, 400, "invalid_availability_query", "Coordinates are required")
 		return
 	}
 	if a.pool == nil {
@@ -215,6 +218,17 @@ func (a *riderHomeAPI) availability(ctx *gin.Context) {
 	}
 	if market == nil || *market == "" {
 		driverError(ctx, 409, "market_unavailable", "Pickup is outside an unambiguous active service market")
+		return
+	}
+	activeRates := `SELECT r.package_slug FROM pricing_package_rates r JOIN pricing_versions v ON v.id=r.pricing_id WHERE v.market_code=$1 AND v.status='approved' AND v.effective_from<=NOW() AND (v.effective_until IS NULL OR v.effective_until>NOW()) AND EXISTS(SELECT 1 FROM ride_categories c WHERE c.slug=r.package_slug AND c.status='active')`
+	if slug == "" {
+		var count int64
+		err = a.pool.QueryRow(ctx.Request.Context(), `SELECT COUNT(DISTINCT d.id) FROM drivers d JOIN driver_eligibility e ON e.driver_id=d.id JOIN driver_live_locations l ON l.driver_id=d.id JOIN (`+activeRates+`) pk ON TRUE WHERE `+driverstate.AvailabilityPredicate("$1", "pk.package_slug", "ST_SetSRID(ST_MakePoint($3,$2),4326)::geography", "$4"), *market, lat, lng, driverstate.MatchingRadiusMeters).Scan(&count)
+		if err != nil {
+			driverError(ctx, 503, "availability_unavailable", "Nearby availability is unavailable")
+			return
+		}
+		ctx.JSON(http.StatusOK, contracts.APIResponse{Data: gin.H{"count": count, "packageSlug": nil, "marketCode": *market, "radiusMeters": driverstate.MatchingRadiusMeters, "observedAt": time.Now().UTC(), "locationFreshnessSeconds": 1800}})
 		return
 	}
 	var validPackage bool
@@ -271,4 +285,20 @@ func (a *riderHomeAPI) fareTrip(ctx *gin.Context) {
 		return
 	}
 	ctx.JSON(200, contracts.APIResponse{Data: gin.H{"trip": trip}})
+}
+
+// emergencyContacts is the Admin-managed emergency directory (Settings →
+// Emergency contacts), read-only for Riders outside a trip.
+func (a *riderHomeAPI) emergencyContacts(ctx *gin.Context) {
+	if a.pool == nil {
+		driverError(ctx, 503, "directory_unavailable", "Emergency contacts unavailable")
+		return
+	}
+	var raw []byte
+	if err := a.pool.QueryRow(ctx.Request.Context(), `SELECT COALESCE((SELECT contacts FROM admin_emergency_directory WHERE id=1),'[]'::JSONB)`).Scan(&raw); err != nil {
+		driverError(ctx, 503, "directory_unavailable", "Emergency contacts unavailable")
+		return
+	}
+	ctx.Header("Cache-Control", "private, max-age=300")
+	ctx.JSON(http.StatusOK, contracts.APIResponse{Data: gin.H{"contacts": json.RawMessage(raw)}})
 }

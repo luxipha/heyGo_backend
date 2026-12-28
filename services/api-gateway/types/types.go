@@ -18,9 +18,12 @@ type PreviewTripRequest struct {
 	PickupAddress      string `json:"pickupAddress"`
 	DestinationPlaceID string `json:"destinationPlaceId"`
 	// Pin destinations use coordinates directly, without a provider place ID.
-	DestinationSource string           `json:"destinationSource"`
-	Pickup            types.Coordinate `json:"pickup" binding:"required"`
-	Destination       types.Coordinate `json:"destination" binding:"required"`
+	DestinationSource string `json:"destinationSource"`
+	// Display-only device geocoding for a pinned destination.
+	DestinationName    string           `json:"destinationName"`
+	DestinationAddress string           `json:"destinationAddress"`
+	Pickup             types.Coordinate `json:"pickup" binding:"required"`
+	Destination        types.Coordinate `json:"destination" binding:"required"`
 }
 
 // ToProto converts PreviewTripRequest to its protobuf representation

@@ -641,6 +641,9 @@ func normalizePhone(raw string) (string, bool) {
 	value := strings.NewReplacer(" ", "", "-", "", "(", "", ")", "").Replace(strings.TrimSpace(raw))
 	if strings.HasPrefix(value, "0") && len(value) == 11 {
 		value = "+234" + value[1:]
+	} else if len(value) == 10 && strings.ContainsRune("789", rune(value[0])) && strings.Trim(value, "0123456789") == "" {
+		// A Nigerian mobile typed without its leading 0 (813…).
+		value = "+234" + value
 	} else if strings.HasPrefix(value, "234") {
 		value = "+" + value
 	}
